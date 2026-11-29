@@ -174,6 +174,7 @@ var SETTING_DEFS = [
   ['team_emails', 'Team (Google accounts that use the app)', '', 'textarea', 'One email per line. Press "Share with team" to give them access to the spreadsheets and Drive folders'],
   ['portal_admin_pct', 'Brokerage portal: admin %', 5, 'number', 'Used for proposals a brokerage generates in the portal'],
   ['portal_net_pct', 'Brokerage portal: target net income %', 20, 'number', 'Used for proposals a brokerage generates in the portal'],
+  ['team_app_url', 'Team app link', 'https://manuobueniii.github.io/2CRateCalculator/', 'text', 'The link team members open. Sent in their team sign-in email'],
   ['portal_url', 'Brokerage portal link', 'https://script.google.com/macros/s/AKfycbwayUIlMOZnLgQ7H-FiThryPfalQtvMfg-D3LUywyMduXx1y00i7pXtSf1e4goPojx_/exec', 'text', 'The portal deployment\'s web app URL. Included in the sign-in email sent to new portal users']
 ];
 var SETTINGS_MEMO_ = null;
@@ -265,7 +266,8 @@ function getSettings() {
   return {
     items: SETTING_DEFS.map(function (d) { return { key: d[0], label: d[1], type: d[3], notes: d[4], value: s[d[0]] }; }),
     url: 'https://docs.google.com/spreadsheets/d/' + DRIVER_MATRIX_ID + '/edit#gid=' + getSettingsSheet_().getSheetId(),
-    user: Session.getActiveUser().getEmail()
+    user: currentUserEmail_(),
+    teamUsers: (function () { try { return teamUsersStatus_(); } catch (e) { return []; } })()
   };
 }
 
@@ -316,6 +318,7 @@ function doGet(e) {
 // ---------- Brokerage portal ----------
 // In the portal deployment the script runs as the owner, so the person using it is not the effective user.
 function brokerMode_() {
+  if (TEAM_USER_) return false;   // a 2C team member signed in on the shared link (see TEAM SIGN-IN)
   try {
     var active = String(Session.getActiveUser().getEmail() || '').toLowerCase();
     var eff = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
@@ -324,6 +327,148 @@ function brokerMode_() {
 }
 // Guard on everything a brokerage must not reach (settings, masterlist, saved proposals, other brokerages…)
 var BROKER_CALL_ = false;
+// ---------- TEAM SIGN-IN (one link for the team and the brokerages) ----------
+// On the Execute-as-me deployment Google does not say who is using the app, so 2C team members (Settings → Team)
+// sign in with their email and a password, like brokerage users. Every call from a signed-in team member goes through
+// teamCall(), which checks the session and runs the requested function as that team member (TEAM_USER_).
+// Sessions last 30 days on that device. Emails still go out from the owner's account, with replies to the member.
+var TEAM_USER_ = '';
+var TEAM_USERS_TAB = 'Team Users';
+var TEAM_USER_HEAD = ['Email', 'Password Hash', 'Salt', 'Must Change', 'Created', 'Last Sign-in', 'Added By'];
+var TEAM_SESSION_DAYS = 30;
+var TEAM_APP_URL_DEFAULT = 'https://manuobueniii.github.io/2CRateCalculator/';
+function currentUserEmail_() { return TEAM_USER_ || Session.getActiveUser().getEmail() || ''; }
+function teamUsersSheet_() {
+  var sh = getListSheet_(TEAM_USERS_TAB, TEAM_USER_HEAD);
+  fillHeaders_(sh, TEAM_USER_HEAD);
+  return sh;
+}
+function teamUserRow_(email) {
+  email = normEmail_(email);
+  if (!email) return null;
+  var rows = readList_(teamUsersSheet_(), TEAM_USER_HEAD.length);
+  for (var i = 0; i < rows.length; i++) if (normEmail_(rows[i].v[0]) === email) return rows[i];
+  return null;
+}
+// The team: Settings → Team, plus the owner
+function teamEmails_() {
+  var list = String(settings_().team_emails || '').split(/[,;\s]+/).map(normEmail_).filter(Boolean);
+  try { var owner = normEmail_(Session.getEffectiveUser().getEmail()); if (owner && list.indexOf(owner) < 0) list.push(owner); } catch (e) { /* fine */ }
+  return list;
+}
+function teamTokenKey_(token) {
+  return 'tses_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(token), Utilities.Charset.UTF_8));
+}
+function teamSession_(token) {
+  var raw = token ? PropertiesService.getScriptProperties().getProperty(teamTokenKey_(token)) : null;
+  var s = raw ? JSON.parse(raw) : null;
+  if (!s || s.exp < Date.now() || teamEmails_().indexOf(normEmail_(s.email)) < 0) {
+    throw new Error('Your team session has ended. Please sign in again.');
+  }
+  return s;
+}
+// Team sign-in (called from portalSignIn when the email is on the team)
+function teamSignIn_(email, password, cache, fails) {
+  var u = teamUserRow_(email);
+  if (!u) throw new Error('Your team sign-in has not been set up yet. Ask the admin to press "Share with team" in Settings.');
+  if (!password || hashPw_(password, u.v[2]) !== u.v[1]) {
+    cache.put('pfail_' + email, String(fails + 1), 900);
+    throw new Error('Email or password not recognised.');
+  }
+  cache.remove('pfail_' + email);
+  var props = PropertiesService.getScriptProperties();
+  var all = props.getProperties(), now = Date.now();
+  Object.keys(all).forEach(function (k) {   // drop expired sessions
+    if (k.indexOf('tses_') === 0) { try { if (JSON.parse(all[k]).exp < now) props.deleteProperty(k); } catch (e) { props.deleteProperty(k); } }
+  });
+  var token = randomCode_(48);
+  props.setProperty(teamTokenKey_(token), JSON.stringify({ email: email, exp: now + TEAM_SESSION_DAYS * 864e5 }));
+  teamUsersSheet_().getRange(u.row, 6).setValue(Utilities.formatDate(new Date(), 'Asia/Manila', 'yyyy-MM-dd HH:mm'));
+  return { team: true, token: token, email: email, mustChange: u.v[3] === 'Y' };
+}
+function teamChangePassword(token, newPassword) {
+  var s = teamSession_(token);
+  newPassword = String(newPassword || '');
+  if (newPassword.length < 8) throw new Error('Use at least 8 characters.');
+  var u = teamUserRow_(s.email);
+  if (!u) throw new Error('Sign in again.');
+  var salt = randomCode_(16);
+  teamUsersSheet_().getRange(u.row, 2, 1, 3).setValues([[hashPw_(newPassword, salt), salt, 'N']]);
+  return true;
+}
+function teamSignOut(token) {
+  try { PropertiesService.getScriptProperties().deleteProperty(teamTokenKey_(token)); } catch (e) { /* fine */ }
+  return true;
+}
+// Every server call of a signed-in team member: teamCall(token, 'functionName', [arguments])
+function teamCall(token, name, args) {
+  var s = teamSession_(token);
+  name = String(name || '');
+  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(name) || /^(teamCall|doGet|doPost|include|test|authorize)/.test(name)) throw new Error('Not available: ' + name);
+  var g = typeof globalThis !== 'undefined' ? globalThis : this;
+  var fn = g && g[name];
+  if (typeof fn !== 'function') { try { fn = eval(name); } catch (e) { fn = null; } }   // name is a plain identifier (checked above)
+  if (typeof fn !== 'function') throw new Error('Not available: ' + name);
+  TEAM_USER_ = s.email;
+  try { return fn.apply(null, args || []); } finally { TEAM_USER_ = ''; }
+}
+// Admin: creates the team sign-in of every team member who has none yet (or resets one), and emails it
+function sendTeamSignIns_(onlyEmail) {
+  var sent = [], failed = [];
+  var team = teamEmails_(), owner = '';
+  try { owner = normEmail_(Session.getEffectiveUser().getEmail()); } catch (e) { /* fine */ }
+  var list = onlyEmail ? [normEmail_(onlyEmail)] : team.filter(function (e) { return e !== owner && !teamUserRow_(e); });
+  list.forEach(function (email) {
+    if (team.indexOf(email) < 0) { failed.push(email + ': not on the team list'); return; }
+    var temp = randomCode_(10), salt = randomCode_(16);
+    var now = Utilities.formatDate(new Date(), 'Asia/Manila', 'yyyy-MM-dd HH:mm');
+    var found = teamUserRow_(email);
+    var row = [email, hashPw_(temp, salt), salt, 'Y', found ? found.v[4] : now, found ? found.v[5] : '', currentUserEmail_()];
+    if (found) teamUsersSheet_().getRange(found.row, 1, 1, row.length).setValues([row]);
+    else teamUsersSheet_().appendRow(row);
+    try { CacheService.getScriptCache().remove('pfail_' + email); } catch (e) { /* fine */ }
+    if (sendTeamInvite_(email, temp, !!found)) sent.push(email); else failed.push(email + ': email not sent (temporary password ' + temp + ')');
+  });
+  return { sent: sent, failed: failed };
+}
+function resetTeamSignIn(email) {
+  teamOnly_();
+  return withLock_(function () { var r = sendTeamSignIns_(email); r.settings = getSettings(); return r; });
+}
+function teamUsersStatus_() {
+  var rows = {};
+  readList_(teamUsersSheet_(), TEAM_USER_HEAD.length).forEach(function (x) { rows[normEmail_(x.v[0])] = x.v; });
+  var owner = '';
+  try { owner = normEmail_(Session.getEffectiveUser().getEmail()); } catch (e) { /* fine */ }
+  return teamEmails_().filter(function (e) { return e !== owner; }).map(function (e) {
+    var v = rows[e];
+    return { email: e, status: !v ? 'No sign-in yet' : (v[3] === 'Y' ? 'Sign-in sent ' + (v[4] || '') + ', not used yet' : 'Signed in ' + (v[5] || '')) };
+  });
+}
+function sendTeamInvite_(email, temp, isReset) {
+  var who = signatory_();
+  var app = String(settings_().team_app_url || '').trim() || TEAM_APP_URL_DEFAULT;
+  var lines = [
+    'Hello,',
+    '',
+    (isReset ? 'Your password for the ' : 'You now have a sign-in for the ') + (who.company || '2C Trucking') + ' trailer rate calculator (2C Calculator)' + (isReset ? ' has been reset.' : '.'),
+    '',
+    'Sign in with:',
+    '  Email: ' + email,
+    '  Temporary password: ' + temp,
+    '  App: ' + app,
+    '',
+    'Open the app, sign in, and choose your own password the first time. You stay signed in on that device for ' + TEAM_SESSION_DAYS + ' days.',
+    'On a phone, add the app to your home screen: Chrome shows an "Install app" button; in Safari use Share, then "Add to Home Screen".',
+    '',
+    'Regards,',
+    who.company || '2C Trucking'
+  ];
+  try {
+    MailApp.sendEmail({ to: email, subject: '2C Calculator – your team sign-in', body: lines.join('\n'), name: who.company || '2C Trucking' });
+    return true;
+  } catch (e) { console.error('Team invite not sent to ' + email + ': ' + e.message); return false; }
+}
 function teamOnly_() {
   if (brokerMode_() && !BROKER_CALL_) throw new Error('Not available in the brokerage portal.');
 }
@@ -368,7 +513,7 @@ function addPortalUser(brokerId, email) {
     if (found && found.v[1] !== brokerId) throw new Error(email + ' is already a portal user of another brokerage.');
     var temp = randomCode_(10), salt = randomCode_(16);
     var now = Utilities.formatDate(new Date(), 'Asia/Manila', 'yyyy-MM-dd HH:mm');
-    var by = Session.getActiveUser().getEmail() || '';
+    var by = currentUserEmail_() || '';
     var row = [email, brokerId, hashPw_(temp, salt), salt, 'Y', found ? found.v[5] : now, found ? found.v[6] : '', by];
     if (found) sh.getRange(found.row, 1, 1, row.length).setValues([row]);
     else sh.appendRow(row);
@@ -422,6 +567,7 @@ function portalSignIn(email, password) {
   var cache = CacheService.getScriptCache();
   var fails = Number(cache.get('pfail_' + email) || 0);
   if (fails >= 6) throw new Error('Too many failed sign-ins. Try again in 15 minutes or ask 2C Trucking to reset your password.');
+  if (teamEmails_().indexOf(email) >= 0) return teamSignIn_(email, password, cache, fails);
   var u = portalUserRow_(email);
   if (!u || !password || hashPw_(password, u.v[3]) !== u.v[2]) {
     cache.put('pfail_' + email, String(fails + 1), 900);
@@ -699,7 +845,7 @@ function calculate_(data) {
   return {
     truckType: TRUCK_TYPE,
     pricingModel: 'Rate Card',
-    preparedBy: Session.getActiveUser().getEmail(),
+    preparedBy: currentUserEmail_(),
     validityDays: validityDays,
     validUntil: dateKey_(validUntil),
     terms: termsList_(),
@@ -1363,7 +1509,7 @@ function openShared_(id, label) {
   try { return SpreadsheetApp.openById(id); }
   catch (e) {
     if (/permission|access/i.test(e.message)) {
-      throw new Error('Your Google account (' + (Session.getActiveUser().getEmail() || 'this account')
+      throw new Error('Your Google account (' + (currentUserEmail_() || 'this account')
         + ') does not have access to the 2C ' + label + ' spreadsheet yet. Ask the app owner to add you in Settings → Team, then press Share with team.');
     }
     throw e;
@@ -1383,7 +1529,11 @@ function shareWithTeam(teamText) {
   if (!String(s.proposal_folder_id || '').trim()) updates.proposal_folder_id = namedFolder_('PROPOSAL_FOLDER_ID', PROPOSAL_FOLDER_NAME).getId();
   if (!String(s.agreements_folder_id || '').trim()) updates.agreements_folder_id = namedFolder_('AGREEMENT_FOLDER_ID', AGREEMENT_FOLDER_NAME).getId();
   saveSettings(updates);
-  if (!emails.length) return { shared: [], failed: [], settings: getSettings() };
+  SETTINGS_MEMO_ = null;
+  try { CacheService.getScriptCache().remove('settings_v2'); } catch (e) { /* fine */ }
+  if (!emails.length) return { shared: [], failed: [], signIns: { sent: [], failed: [] }, settings: getSettings() };
+  var signIns = { sent: [], failed: [] };
+  try { signIns = withLock_(function () { return sendTeamSignIns_(''); }); } catch (e) { signIns.failed.push('Team sign-ins: ' + e.message); }
 
   var targets = [
     ['Proposals spreadsheet', function () { return SpreadsheetApp.openById(SHEET_ID); }],
@@ -1406,7 +1556,7 @@ function shareWithTeam(teamText) {
       });
     }
   });
-  return { shared: emails, failed: failed, settings: getSettings() };
+  return { shared: emails, failed: failed, signIns: signIns, settings: getSettings() };
 }
 
 function getListSheet_(name, head) {
@@ -2982,7 +3132,8 @@ function emailProposal(req) {
     name: who.company || '2C Trucking'
   };
   if (cc.length) mail.cc = cc.join(',');
-  if (req.copyMe) { var me = Session.getEffectiveUser().getEmail(); if (me) mail.bcc = me; }
+  if (req.copyMe) { var me = TEAM_USER_ || Session.getEffectiveUser().getEmail(); if (me) mail.bcc = me; }
+  if (TEAM_USER_) mail.replyTo = TEAM_USER_;   // sent from the owner's account on the shared link: replies go to the team member
   if (logo) mail.inlineImages = { logo: logo };
   MailApp.sendEmail(mail);
 
@@ -3171,7 +3322,7 @@ function effectiveStatus_(status, validUntil, supersededBy) {
 }
 
 function stamp_() {
-  return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm') + ' · ' + (Session.getActiveUser().getEmail() || 'app');
+  return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm') + ' · ' + (currentUserEmail_() || 'app');
 }
 
 // Called by the app's Proposals tab: sets Draft / Sent / Accepted / Declined / Expired by hand.
@@ -3237,7 +3388,7 @@ function saveDispatch(id, dispatch) {
     notes: String(dispatch.notes || '').replace(/\r/g, '').trim().slice(0, 1000),
     status: ['Scheduled', 'En route', 'Delivered', 'Cancelled'].indexOf(dispatch.status) >= 0 ? dispatch.status : 'Scheduled',
     savedAt: Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'),
-    savedBy: Session.getActiveUser().getEmail()
+    savedBy: currentUserEmail_()
   };
   if (!d.driver) throw new Error('Enter the driver\'s name.');
   if (!d.truckPlate) throw new Error('Enter the truck plate number.');
@@ -3284,7 +3435,7 @@ function saveToDatabase(record, pdfs) {
     record.proposalId = ID_RE.test(givenId) ? givenId : newProposalId_(revisionOf);
     record.savedAt = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
     record.status = 'Draft';
-    if (!record.preparedBy) record.preparedBy = Session.getActiveUser().getEmail();
+    if (!record.preparedBy) record.preparedBy = currentUserEmail_();
 
     // Save both PDFs to Drive first, so the sheet row can link to them.
     // If Drive fails, the proposal is still saved and the app says the PDFs weren't.
@@ -3508,7 +3659,7 @@ function readjustProposals() {
     var values = sheet.getRange(2, 1, last - 1, COL_LAST).getValues();
     var today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
     var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm') + ' · adjusted to current rates by '
-      + (Session.getActiveUser().getEmail() || 'app');
+      + (currentUserEmail_() || 'app');
     var adjusted = 0, skipped = 0, errors = [];
     for (var i = 0; i < values.length; i++) {
       var r = values[i];

@@ -1810,8 +1810,8 @@
     <div class="modal-bg"></div>
     <div class="modal-panel glass">
       <div id="plStep1">
-        <h3 id="plTitle">Brokerage sign-in</h3>
-        <p class="modal-sub">Sign in with the email and password 2C Trucking sent you. You can then price trips for your clients and download the client proposal.</p>
+        <h3 id="plTitle">Sign in</h3>
+        <p class="modal-sub">2C team members and brokerages: sign in with the email and password 2C Trucking sent you.</p>
         <div class="form-group">
           <label for="plEmail">Email</label>
           <input type="email" id="plEmail" maxlength="120" autocomplete="username" placeholder="name@company.com">
@@ -1824,11 +1824,12 @@
         <div class="form-actions">
           <button type="button" class="btn-red" id="plGo" onclick="portalSignIn()">Sign in</button>
         </div>
-        <div class="hint" style="margin-top:10px">Forgot your password? Ask 2C Trucking to reset it; a new temporary password will be emailed to you.</div>
+        <div class="hint" style="margin-top:10px">Forgot your password? Ask 2C Trucking to reset it; a new temporary password will be emailed to you.
+          Team members: the admin resets it in Settings → Team.</div>
       </div>
       <div id="plStep2" hidden>
         <h3>Choose your password</h3>
-        <p class="modal-sub">You signed in with a temporary password. Set your own to keep using the portal.</p>
+        <p class="modal-sub">You signed in with a temporary password. Set your own to keep using the app.</p>
         <div class="form-group">
           <label for="plNew">New password (at least 8 characters)</label>
           <input type="password" id="plNew" maxlength="80" autocomplete="new-password">
@@ -1923,8 +1924,34 @@
     var PORTAL = <?!= brokerMode ? 'true' : 'false' ?>;
     var PORTAL_CODE = '';   // the session token from portalSignIn (kept on this device until it expires or Sign out)
     var PORTAL_EMAIL = '';
+    // 2C team member signed in on the shared (run-as-owner) link: the full team app, every call through teamCall()
+    var TEAM_TOKEN = '', TEAM_EMAIL = '';
+    try {
+      if (PORTAL) { TEAM_TOKEN = localStorage.getItem('2c_team_token') || ''; TEAM_EMAIL = localStorage.getItem('2c_team_email') || ''; }
+    } catch (e) { /* storage off */ }
+    if (TEAM_TOKEN) PORTAL = false;
     try { PORTAL_CODE = PORTAL ? (localStorage.getItem('2c_portal_token') || '') : ''; } catch (e) { /* storage off */ }
     if (PORTAL) document.body.className += ' portal';
+
+    // google.script.run, or the same call sent through teamCall(token, name, args) for a signed-in team member
+    function gsr() { return TEAM_TOKEN ? teamRunner(google.script.run) : google.script.run; }
+    function teamRunner(r) {
+      return new Proxy({}, { get: function (t, k) {
+        if (k === 'withSuccessHandler' || k === 'withUserObject') return function (f) { return teamRunner(r[k](f)); };
+        if (k === 'withFailureHandler') return function (f) {
+          return teamRunner(r.withFailureHandler(function (err, uo) {
+            if (/team session has ended/i.test(err && err.message || '')) { teamSignedOut(); return; }
+            f(err, uo);
+          }));
+        };
+        return function () { return r.teamCall(TEAM_TOKEN, k, Array.prototype.slice.call(arguments)); };
+      } });
+    }
+    function teamSignedOut() {
+      try { localStorage.removeItem('2c_team_token'); localStorage.removeItem('2c_team_email'); } catch (e) { /* fine */ }
+      TEAM_TOKEN = '';
+      location.reload();
+    }
 
     var viewers = {
       calc:  { record: null, view: PORTAL ? 'external' : 'internal', box: 'resultBox', toggle: 'viewToggle', btnI: 'btnInternal', btnE: 'btnExternal', hint: 'viewHint', pdf: 'pdfBtn', drive: 'calcDriveLink', encl: 'calcEncl', email: 'emailBtn', revise: 'reviseBtn', del: 'deleteBtn' },
@@ -1949,6 +1976,7 @@
     loadRouteDb();
     loadBrokersClients();
     loadSettings(true);
+    teamChip();
 
     // ---------- formatting helpers ----------
     function fmt(num) {
@@ -2664,7 +2692,7 @@
     var pickedRouteId = '';   // the route option picked for the current destination
 
     function loadRouteDb() {
-      google.script.run
+      gsr()
         .withSuccessHandler(function (raw) {
           try { ROUTEDB = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { ROUTEDB = null; }
           var link = document.getElementById('routeSheetLink');
@@ -2727,7 +2755,7 @@
       tollLoadTimer = setTimeout(function () {
         if (!TOLLS && !tollLoadError) { tollLoadError = 'It is taking longer than usual.'; renderSuggestions(); }
       }, 25000);
-      google.script.run
+      gsr()
         .withSuccessHandler(function (raw) {
           clearTimeout(tollLoadTimer);
           var d = null;
@@ -2796,7 +2824,7 @@
       if (!dest) { destLoc = null; refreshSuggestions(); renderTolls(); return; }
       destLoc = { pending: true, query: dest };
       renderSuggestions();
-      google.script.run
+      gsr()
         .withSuccessHandler(function (loc) {
           if (destGeoQuery() !== dest) return;   // client changed meanwhile
           if (loc) loc.query = dest;
@@ -3179,7 +3207,7 @@
 
     function loadBrokersClients(after) {
       if (PORTAL) { portalLoad(after); return; }
-      google.script.run
+      gsr()
         .withSuccessHandler(function (d) {
           bcData(d);
           bcLoaded = true;
@@ -3201,7 +3229,7 @@
     function portalLoad(after) {
       if (!PORTAL_CODE) { portalAsk(''); return; }
       document.getElementById('brokerSel').innerHTML = option('', 'Signing in…', true);
-      google.script.run
+      gsr()
         .withSuccessHandler(function (d) {
           bcData(d);
           bcLoaded = true;
@@ -3245,13 +3273,54 @@
       }
       portalLoad();
     }
+    // A 2C team member signed in: keep the session on this device, choose a password if it was a temporary one,
+    // then reload into the team app
+    var TEAM_PENDING = null;
+    function teamSignedIn(d) {
+      try { localStorage.setItem('2c_team_token', d.token); localStorage.setItem('2c_team_email', d.email || ''); } catch (e) { /* this visit only */ }
+      if (d.mustChange) {
+        TEAM_PENDING = d;
+        document.getElementById('plStep1').hidden = true;
+        document.getElementById('plStep2').hidden = false;
+        idle(document.getElementById('plSet'), 'Save password');
+        setTimeout(function () { document.getElementById('plNew').focus(); }, 50);
+        return;
+      }
+      teamStart(d);
+    }
+    function teamStart(d) {
+      var stored = '';
+      try { stored = localStorage.getItem('2c_team_token') || ''; } catch (e) { /* storage off */ }
+      if (stored) { location.reload(); return; }
+      // Storage is off: switch to the team app for this visit without reloading
+      TEAM_TOKEN = d.token; TEAM_EMAIL = d.email || ''; PORTAL = false;
+      document.body.className = document.body.className.replace(/\bportal\b/g, '');
+      document.getElementById('portalLogin').hidden = true;
+      document.body.style.overflow = '';
+      viewers.calc.view = 'internal';
+      teamChip();
+      loadFuel(); loadTolls(); loadRouteDb(); loadBrokersClients(); loadSettings(true);
+    }
+    function teamChip() {
+      if (!TEAM_TOKEN) return;
+      document.getElementById('portalName').innerText = TEAM_EMAIL || 'Team';
+      document.querySelector('#portalChip span').innerText = 'Team';
+      document.getElementById('portalChip').hidden = false;
+    }
     function portalSetPassword() {
       var a = document.getElementById('plNew').value, b = document.getElementById('plNew2').value;
       var hint = document.getElementById('plHint2');
       if (a.length < 8) { hint.className = 'hint warn'; hint.innerText = 'Use at least 8 characters.'; return; }
       if (a !== b) { hint.className = 'hint warn'; hint.innerText = 'The two passwords do not match.'; return; }
       busy(document.getElementById('plSet'), 'Saving…');
-      google.script.run
+      if (TEAM_PENDING) {
+        google.script.run
+          .withSuccessHandler(function () { toast('Password saved.', 'ok'); var d = TEAM_PENDING; TEAM_PENDING = null; teamStart(d); })
+          .withFailureHandler(function (error) { hint.className = 'hint warn'; hint.innerText = error.message; idle(document.getElementById('plSet'), 'Save password'); })
+          .teamChangePassword(TEAM_PENDING.token, a);
+        return;
+      }
+      gsr()
         .withSuccessHandler(function () {
           toast('Password saved.', 'ok');
           document.getElementById('plStep2').hidden = true;
@@ -3277,8 +3346,9 @@
       var email = document.getElementById('plEmail').value.trim(), pass = document.getElementById('plPass').value;
       if (!email || !pass) { portalAsk('Enter your email and password.'); return; }
       busy(document.getElementById('plGo'), 'Signing in…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (d) {
+          if (d && d.team) { teamSignedIn(d); return; }
           bcData(d);
           portalSignedIn(d);
         })
@@ -3337,6 +3407,11 @@
     }
 
     function portalSignOut() {
+      if (TEAM_TOKEN) {
+        var tk = TEAM_TOKEN;
+        google.script.run.withSuccessHandler(teamSignedOut).withFailureHandler(teamSignedOut).teamSignOut(tk);
+        return;
+      }
       PORTAL_CODE = '';
       try { localStorage.removeItem('2c_portal_token'); } catch (e) { /* fine */ }
       location.reload();
@@ -3686,7 +3761,7 @@
       reader.onerror = function () { toastError("Couldn't read " + file.name + '.'); renderBrokerDocs(brokerId); };
       reader.onload = function (e) {
         var data = String(e.target.result).split(',')[1] || '';
-        google.script.run
+        gsr()
           .withSuccessHandler(function (d) { bcSaved(d); renderBrokerDocs(brokerId); toast(label + ' uploaded.', 'ok'); })
           .withFailureHandler(function (error) { toastError("Couldn't upload " + file.name + ': ' + error.message); renderBrokerDocs(brokerId); })
           .uploadBrokerFile(brokerId, kind, { name: file.name, mimeType: file.type, data: data });
@@ -3697,7 +3772,7 @@
     function removeBrokerDoc(brokerId, kind) {
       var b = findBroker(brokerId), f = b && b[kind];
       if (!f || !confirm('Remove the ' + enclosureLabel(kind) + ' (' + f.name + ')?')) return;
-      google.script.run
+      gsr()
         .withSuccessHandler(function (d) { bcSaved(d); renderBrokerDocs(brokerId); toast(enclosureLabel(kind) + ' removed.', 'ok'); })
         .withFailureHandler(bcFailed())
         .removeBrokerFile(brokerId, kind);
@@ -3721,7 +3796,7 @@
       email = String(email || '').trim();
       if (!email) { toastError('Enter the email address.'); return; }
       busy(btn, 'Adding…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (r) {
           var b = findBroker(brokerId);
           if (b) b.portalUsers = r.users;
@@ -3737,7 +3812,7 @@
     }
     function removePortalUser(brokerId, email) {
       if (!confirm('Remove ' + email + ' from the portal? They will no longer be able to sign in.')) return;
-      google.script.run
+      gsr()
         .withSuccessHandler(function (users) {
           var b = findBroker(brokerId);
           if (b) b.portalUsers = users;
@@ -3758,7 +3833,7 @@
       if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toastError('Enter a valid email address, e.g. name@company.com.'); return; }
       var btn = document.getElementById('bfSave');
       busy(btn, 'Saving…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (d) {
           var added = null;
           if (!id) {
@@ -3787,7 +3862,7 @@
       if (!b) return;
       if (clientsOf(id).length) { toastError(b.name + ' still has clients. Remove its clients first.'); return; }
       if (!confirm('Remove the brokerage ' + b.name + '?' + (b.moa || b.truck ? ' Its uploaded documents will be removed too.' : ''))) return;
-      google.script.run
+      gsr()
         .withSuccessHandler(function (d) { bcSaved(d); toast(b.name + ' removed.', 'ok'); })
         .withFailureHandler(bcFailed())
         .deleteBroker(id);
@@ -3818,7 +3893,7 @@
       if (!name) { toastError('Enter the client name.'); return; }
       var btn = document.getElementById('clSave');
       busy(btn, 'Saving…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (d) {
           document.getElementById('clientForm').hidden = true;
           if (!id) {
@@ -3842,7 +3917,7 @@
       if (!c) return;
       var n = addressesOf(id).length;
       if (!confirm('Remove the client ' + c.name + (n ? ' and its ' + n + (n === 1 ? ' address' : ' addresses') : '') + '?')) return;
-      google.script.run
+      gsr()
         .withSuccessHandler(function (d) { bcSaved(d); toast(c.name + ' removed.', 'ok'); })
         .withFailureHandler(bcFailed())
         .deleteClient(id);
@@ -3851,7 +3926,7 @@
     // ----- address form: Province → City/Municipality, plus optional Barangay and Lot # / Street / Landmark -----
     function ensurePlaces(done) {
       if (PLACES) { done(); return; }
-      google.script.run
+      gsr()
         .withSuccessHandler(function (raw) {
           PLACES = typeof raw === 'string' ? JSON.parse(raw) : raw;
           CITY_BY_CODE = {};
@@ -3864,7 +3939,7 @@
 
     function loadBarangays(cityCode, done) {
       if (BRGY_CACHE[cityCode]) { done(BRGY_CACHE[cityCode]); return; }
-      google.script.run
+      gsr()
         .withSuccessHandler(function (list) { BRGY_CACHE[cityCode] = list || []; done(BRGY_CACHE[cityCode]); })
         .withFailureHandler(function (error) { toastError("Couldn't load the barangays: " + error.message); })
         .getBarangays(cityCode);
@@ -3964,7 +4039,7 @@
       // If the server has not answered after 40 seconds, reload the list to see whether the address was saved
       var watchdog = setTimeout(function () {
         if (done) return;
-        google.script.run
+        gsr()
           .withSuccessHandler(function (d) {
             if (done) return;
             var saved = (d.addresses || []).some(function (x) {
@@ -3984,7 +4059,7 @@
           })
           [PORTAL ? 'brokerLogin' : 'getBrokersClients'](PORTAL ? PORTAL_CODE : undefined);
       }, 40000);
-      google.script.run
+      gsr()
         .withSuccessHandler(function (d) {
           if (done) return;
           finish();
@@ -4005,7 +4080,7 @@
     function removeAddress(id) {
       var a = findAddress(id);
       if (!a || !confirm('Remove this address?\n' + a.address)) return;
-      google.script.run
+      gsr()
         .withSuccessHandler(function (d) { bcSaved(d); toast('Address removed.', 'ok'); })
         .withFailureHandler(bcFailed())
         .deleteAddress(id);
@@ -4141,7 +4216,7 @@
       var status = document.getElementById('masterStatus');
       status.className = 'matrix-status';
       status.innerText = 'Loading the masterlist…';
-      google.script.run
+      gsr()
         .withSuccessHandler(renderMaster)
         .withFailureHandler(function (error) {
           status.className = 'matrix-status warn';
@@ -4157,7 +4232,7 @@
       });
 
       busy(btn, 'Saving to the sheet…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (data) {
           renderMaster(data);
           doneBtn(btn, 'Masterlist saved', true);
@@ -4200,7 +4275,7 @@
     }
 
     function loadFuel() {
-      google.script.run
+      gsr()
         .withSuccessHandler(renderFuel)
         .withFailureHandler(function (error) {
           var note = document.getElementById('fuelNote');
@@ -4217,7 +4292,7 @@
       var date = document.getElementById('newFuelDate').value;
       if (!(Number(price) > 0)) { toastError('Enter a diesel price greater than 0.'); return; }
       busy(btn, 'Saving…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (data) {
           renderFuel(data);
           document.getElementById('newFuelPrice').value = '';
@@ -4309,7 +4384,7 @@
       var status = document.getElementById('matrixStatus');
       status.className = 'matrix-status';
       status.innerText = 'Loading driver rates…';
-      google.script.run
+      gsr()
         .withSuccessHandler(renderMatrix)
         .withFailureHandler(function (error) {
           status.className = 'matrix-status warn';
@@ -4323,7 +4398,7 @@
       var rates = MATRIX_ROWS.map(function (r) { return { minKm: r.minKm, maxKm: r.maxKm, rate: r.rate }; });
 
       busy(btn, 'Saving…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (data) {
           renderMatrix(data);
           doneBtn(btn, 'Driver rates saved', true);
@@ -4404,7 +4479,7 @@
         taxType: document.getElementById('taxType').value
       };
 
-      google.script.run
+      gsr()
         .withSuccessHandler(function (res) {
           res.companyName = formData.companyName;
           res.brokerId = formData.brokerId;
@@ -4542,7 +4617,7 @@
       busy(btn, 'Preparing PDF…');
 
       if (viewAtClick === 'internal') {
-        google.script.run
+        gsr()
           .withSuccessHandler(function (dataUrl) { triggerDownload(dataUrl, fileName); done(); })
           .withFailureHandler(fail)
           .generatePDFProposal(buildInternal(rec, true));
@@ -4551,7 +4626,7 @@
 
       // Client proposal: the server renders the page and sends the ticked documents; they are joined here
       var kinds = enclosureKinds(rec);
-      google.script.run
+      gsr()
         .withSuccessHandler(function (res) {
           if (!kinds.length) { triggerDownload('data:application/pdf;base64,' + res.pdf, fileName); done(); return; }
           busy(btn, 'Adding documents…');
@@ -4613,21 +4688,21 @@
       delete rec.proposalId;
 
       if (!kinds.length) {
-        google.script.run.withSuccessHandler(saved).withFailureHandler(failed)
+        gsr().withSuccessHandler(saved).withFailureHandler(failed)
           .saveToDatabase(rec, { clientHtml: clientHtml, internalHtml: internalHtml });
         return;
       }
 
       // With documents: the server makes the reference number and the proposal page, and sends the
       // documents back; they are joined into one client PDF here, then saved with the proposal.
-      google.script.run
+      gsr()
         .withSuccessHandler(function (res) {
           busy(btn, 'Adding documents…');
           attachEnclosures(res, kinds).then(function (bytes) {
             busy(btn, 'Saving proposal and PDFs…');
             rec.proposalId = res.id;
             var pdfs = { clientPdf: bytesToB64(bytes), internalHtml: buildInternal(rec, true) };
-            google.script.run.withSuccessHandler(saved).withFailureHandler(failed).saveToDatabase(rec, pdfs);
+            gsr().withSuccessHandler(saved).withFailureHandler(failed).saveToDatabase(rec, pdfs);
           }).catch(failed);
         })
         .withFailureHandler(failed)
@@ -4708,7 +4783,7 @@
       if (!subject) { toastError('Enter a subject.'); return; }
       var btn = document.getElementById('emSend');
       busy(btn, 'Sending…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (res) {
           rec.emailedTo = res.to;
           rec.emailedAt = res.at;
@@ -4777,7 +4852,7 @@
       var status = document.getElementById('savedStatus');
       status.className = 'matrix-status';
       status.innerText = 'Loading saved proposals…';
-      google.script.run
+      gsr()
         .withSuccessHandler(function (list) {
           savedList = list || [];
           savedLoaded = true;
@@ -4799,7 +4874,7 @@
         + 'Distances, routes, tolls, other expenses, margins and tax stay as saved. The saved PDFs are cleared; Download PDF makes fresh ones.')) return;
       var btn = document.getElementById('adjustBtn');
       busy(btn, 'Adjusting…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (r) {
           idle(btn, 'Adjust to current rates');
           var msg = r.adjusted + ' proposal' + (r.adjusted === 1 ? '' : 's') + ' adjusted' + (r.skipped ? ', ' + r.skipped + ' revised version' + (r.skipped === 1 ? '' : 's') + ' left as is' : '') + '.';
@@ -5097,7 +5172,7 @@
         document.getElementById('savedViewer').scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
 
-      google.script.run
+      gsr()
         .withSuccessHandler(function (rec) {
           v.record = rec;
           renderView('saved');
@@ -5126,7 +5201,7 @@
       if (!confirm('Delete proposal ' + what + '?\n\nThis removes it from the Proposals sheet and moves its PDFs to the Drive trash. It cannot be undone from the app.')) return;
       var btn = document.getElementById(v.del);
       busy(btn, 'Deleting…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (res) {
           savedList = savedList.filter(function (p) { return p.id !== res.id; });
           if (res.restoredPrevious) savedList.forEach(function (p) { if (p.id === res.restoredPrevious) p.supersededBy = ''; });
@@ -5179,7 +5254,7 @@
       if (!r || !r.proposalId || r.status === status) return;
       var bar = document.getElementById('savedStatusBar');
       bar.style.opacity = '.6';
-      google.script.run
+      gsr()
         .withSuccessHandler(function (res) {
           r.status = res.status;
           r.statusChanged = res.changed;
@@ -5304,7 +5379,7 @@
       if (!d.pickup) { toastError('Enter the pickup date and time.'); return; }
       var btn = document.getElementById('dsSave');
       busy(btn, 'Saving…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (saved) {
           rec.dispatch = saved;
           var li = savedList.filter(function (p) { return p.id === rec.proposalId; })[0];
@@ -5379,7 +5454,7 @@
       if (!d.driver || !d.truckPlate) { toastError('Enter at least the driver and the truck plate number.'); return; }
       var btn = document.getElementById('dsPdf');
       busy(btn, 'Preparing…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (dataUrl) {
           triggerDownload(dataUrl, '2C_Dispatch_Order_' + rec.proposalId + '.pdf');
           doneBtn(btn, 'PDF ready');
@@ -5393,7 +5468,7 @@
     function loadSettings(quiet) {
       var status = document.getElementById('settingsStatus');
       if (!quiet) { status.className = 'matrix-status'; status.innerText = 'Loading settings…'; }
-      google.script.run
+      gsr()
         .withSuccessHandler(function (data) {
           SETTINGS = data;
           (data.items || []).forEach(function (it) { CFG[it.key] = it.value; });
@@ -5413,7 +5488,7 @@
       ['Trip cost (internal)', ['maint_fixed', 'maint_per_km', 'yard_km', 'yard_km_per_liter', 'yard_toll']],
       ['Proposals', ['validity_days', 'terms']],
       ['Google Drive (optional)', ['proposal_folder_id', 'agreements_folder_id']],
-      ['Team', ['team_emails']]
+      ['Team', ['team_emails', 'team_app_url']]
     ];
     function renderSettings(data) {
       var by = {};
@@ -5431,6 +5506,16 @@
             + (it.notes ? '<div class="hint">' + esc(it.notes) + '</div>' : '') + '</div>';
         }).join('') + '</div>';
       }).join('');
+      // Team sign-ins (for the shared link): who has one, and a reset for each
+      if (data.teamUsers && data.teamUsers.length) {
+        h += '<div class="form-sub">Team sign-ins</div><div class="hint" style="margin-bottom:8px">On the shared app link, team members sign in with their email and a password. '
+          + '"Share with team" emails a temporary password to anyone on the list who has none yet.</div>'
+          + data.teamUsers.map(function (u) {
+            return '<div class="bc-item"><div class="bc-main"><span class="bc-name">' + esc(u.email) + '</span><span class="bc-sub">' + esc(u.status) + '</span></div>'
+              + '<div class="bc-actions"><button type="button" class="link-btn" onclick="resetTeamSignIn(\'' + esc(u.email) + '\')">'
+              + (/^No sign-in/.test(u.status) ? 'Send sign-in' : 'Reset password') + '</button></div></div>';
+          }).join('');
+      }
       document.getElementById('settingsForm').innerHTML = h;
       var status = document.getElementById('settingsStatus');
       status.className = 'matrix-status';
@@ -5450,7 +5535,7 @@
       });
       var btn = document.getElementById('saveSettingsBtn');
       busy(btn, 'Saving…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (data) {
           SETTINGS = data;
           (data.items || []).forEach(function (it) { CFG[it.key] = it.value; });
@@ -5466,15 +5551,28 @@
 
     // Gives everyone in the Team list edit access to both spreadsheets and the shared Drive folders,
     // so the app works for them while their emails still go out from their own Gmail.
+    function resetTeamSignIn(email) {
+      if (!confirm('Email a new temporary password to ' + email + '?')) return;
+      gsr()
+        .withSuccessHandler(function (r) {
+          SETTINGS = r.settings;
+          renderSettings(r.settings);
+          if (r.sent.length) toast('Sign-in emailed to ' + r.sent.join(', ') + '.', 'ok');
+          if (r.failed.length) alert(r.failed.join('\n'));
+        })
+        .withFailureHandler(function (error) { toastError("Couldn't send it: " + error.message); })
+        .resetTeamSignIn(email);
+    }
+
     function shareWithTeam() {
       var box = document.getElementById('st_team_emails');
       if (!box) return;
       var n = box.value.split(/[,;\s]+/).filter(Boolean).length;
       if (!n) { toastError('Add at least one Google account email under Team, one per line.'); return; }
-      if (!confirm('Give these ' + n + ' account(s) edit access to the 2C spreadsheets and Drive folders?\nGoogle will email each of them a share notice.')) return;
+      if (!confirm('Give these ' + n + ' account(s) edit access to the 2C spreadsheets and Drive folders, and email a team sign-in (email + temporary password) to anyone who has none yet?')) return;
       var btn = document.getElementById('shareTeamBtn');
       busy(btn, 'Sharing…');
-      google.script.run
+      gsr()
         .withSuccessHandler(function (r) {
           SETTINGS = r.settings;
           (r.settings.items || []).forEach(function (it) { CFG[it.key] = it.value; });
@@ -5484,7 +5582,9 @@
             alert('Shared, except:\n\n' + r.failed.join('\n'));
           } else {
             doneBtn(btn, 'Shared', true);
-            toast('Shared with ' + r.shared.length + ' account(s). They can open the app now.', 'ok');
+            var si = r.signIns || { sent: [], failed: [] };
+            toast('Shared with ' + r.shared.length + ' account(s).' + (si.sent.length ? ' Team sign-in emailed to ' + si.sent.join(', ') + '.' : ''), 'ok');
+            if (si.failed.length) alert('Team sign-ins not sent:\n\n' + si.failed.join('\n'));
             setTimeout(function () { idle(btn, 'Share with team'); }, 2500);
           }
         })
@@ -5498,7 +5598,7 @@
       var status = document.getElementById('dashStatus');
       status.className = 'matrix-status';
       status.innerText = 'Loading…';
-      google.script.run
+      gsr()
         .withSuccessHandler(function (list) {
           savedList = list || [];
           savedLoaded = true;

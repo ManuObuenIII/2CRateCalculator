@@ -78,6 +78,20 @@ container tractor-trailer (Class 3). Everything below is edited in the sheets; t
    and the Drive folders: open the app as the owner, go to **Settings → Team**, list their Google
    accounts and press **Share with team**.
 
+## One link for the team and the brokerages
+
+The GitHub team page and the portal page both open the Execute-as-me deployment (`…Pojx_/exec`). Google does not say
+who is using an Execute-as-me app, so:
+
+- The owner, signed in to Google, gets the team app directly.
+- 2C team members (Settings → Team) sign in with their email and a password. **Share with team** emails a temporary
+  password to anyone on the list who has none yet; Settings → Team sign-ins shows who has signed in and resets a
+  password. They choose their own password the first time and stay signed in on that device for 30 days
+  (tab "Team Users" holds the salted password hashes). Every call from a signed-in team member goes through
+  `teamCall(token, name, args)`, which runs it as that member (`TEAM_USER_`): proposals show them as preparer,
+  and client emails go out from the owner's account with replies to the team member.
+- Everyone else gets the brokerage sign-in.
+
 ## Brokerage portal
 
 A second deployment of the same code lets a brokerage price trips for its own clients and download the client
