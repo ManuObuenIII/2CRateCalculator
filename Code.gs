@@ -22,12 +22,13 @@ function portalLink_() {
   return url ? PORTAL_PAGE + '#' + url : '';
 }
 
-// Trailers don't take the car route. Southbound trips always run through the NLEX Connector
-// (C-3 Road/5th Ave. to Magsaysay), then city streets to SLEX. Google Maps is made to pass these
-// two points so the distance follows the trailer route. Northbound trips use Harbor Link to NLEX.
-var SOUTHBOUND_VIA = ['C-3 Road corner 5th Avenue, Caloocan, Metro Manila',
-                      'Ramon Magsaysay Boulevard, Santa Mesa, Manila, Metro Manila'];
-var SOUTHBOUND_VIA_LABEL = 'NLEX Connector (C-3 Road/5th Ave. to Magsaysay)';
+// Trailers don't take the car route. Southbound trips go P. Burgos, Ayala Blvd, San Marcelino, Quirino Ave and
+// Osmeña Highway at grade to SLEX: never north through C-3 or the NLEX Connector, never the Skyway. These stops are
+// looked up toll-free; tolls are allowed only after Osmeña Highway. (Used when a destination has no route in the
+// route sheets; those have their own S01–S03 routes.) Northbound trips use Harbor Link to NLEX.
+var SOUTHBOUND_VIA = ['Padre Burgos Avenue, Ermita, Manila, Metro Manila', 'Ayala Boulevard, Ermita, Manila, Metro Manila',
+                      'San Marcelino Street, Ermita, Manila, Metro Manila', 'Osmeña Highway corner Quirino Avenue, Manila, Metro Manila'];
+var SOUTHBOUND_VIA_LABEL = 'San Marcelino, Quirino Ave and Osmeña Highway at grade, then SLEX';
 // Northbound trips take R-10 to Karuhatan (Harbor Link), then NLEX. Never through Osmeña.
 var NORTHBOUND_VIA = ['Radial Road 10, Navotas, Metro Manila', 'Karuhatan, Valenzuela City, Metro Manila'];
 var NORTHBOUND_VIA_LABEL = 'R-10 and Harbor Link to NLEX (Karuhatan)';
@@ -35,8 +36,8 @@ var NORTHBOUND_VIA_LABEL = 'R-10 and Harbor Link to NLEX (Karuhatan)';
 // Pasig area (Pasig and the cities around it: Marikina, Quezon City, San Juan, Mandaluyong, Makati, Taguig,
 // Pateros, plus all of Rizal province): the C-3 route, or the Mindanao Avenue corridor.
 // Metro Manila trips run on C-3: R-10 to the Harbor Link, exit at C-3 Road, then C-3 (Sgt. Rivera St, Araneta Ave).
-// The NLEX Connector and Osmeña Highway are long-haul (southbound) rules only and are never forced on
-// a Metro Manila trip. The app sends the one picked in the toll suggestions; 'auto' tries both and takes the shorter.
+// (Fallback only: destinations in the Destination Index use their own route.) The app sends the one picked in the
+// toll suggestions; 'auto' tries both and takes the shorter.
 var C3_VIA = ['Radial Road 10, Navotas, Metro Manila', 'C-3 Road, Caloocan, Metro Manila',
               'Sergeant Rivera Street, Quezon City, Metro Manila', 'Gregorio Araneta Avenue, Quezon City, Metro Manila'];
 var C3_LABEL = 'R-10, Harbor Link (exit C-3 Road) and C-3 (Sgt. Rivera St, Araneta Ave)';
@@ -71,8 +72,8 @@ var PASIG_CORRIDORS = {
     tollFree: { from: 2 }   // after the Harbor Link exit at Karuhatan
   }
 };
-// Southbound, when Google's route used the Skyway: after the NLEX Connector, toll-free city streets to
-// Osmeña Highway at Quirino Ave, then on to SLEX.
+// Southbound, when Google's route used the Skyway: toll-free city streets to Osmeña Highway at Quirino Ave,
+// then on to SLEX.
 var SOUTH_ATGRADE_JOIN = 'Osmeña Highway corner Quirino Avenue, Manila, Metro Manila';
 var SOUTH_ATGRADE_LABEL = 'city streets to Osmeña Highway, then SLEX';
 // The Skyway runs right above Osmeña Highway and SLEX from Quirino Ave to Alabang. A route that is on the Skyway
@@ -589,7 +590,8 @@ function calculate_(data) {
           : (tollDirection === 'south' ? SOUTHBOUND_VIA : (tollDirection === 'north' ? NORTHBOUND_VIA
           : (tollDirection === 'metro' ? C3_VIA : [])));
   var tollFree = corridor && corridor !== 'auto' ? PASIG_CORRIDORS[corridor].tollFree
-          : (tollDirection === 'metro' ? PASIG_CORRIDORS.c3.tollFree : null);
+          : (tollDirection === 'metro' ? PASIG_CORRIDORS.c3.tollFree
+          : (tollDirection === 'south' ? { always: true, free: function (i) { return i < SOUTHBOUND_VIA.length; } } : null));
   var dbPlan = dbRoute ? dbRoutePlan_(dbRoute) : null;
   var findRoute = function (target) {
     if (dbPlan) {
@@ -1194,13 +1196,13 @@ var TOLL_CHAINS = {
   'NLEX/SCTEX':      [['NLEX Harbor Link', 'R-10/Port of Manila', 'Karuhatan/Valenzuela'], ['NLEX/SCTEX', 'Karuhatan', '*']],
   'TPLEX':           [['NLEX Harbor Link', 'R-10/Port of Manila', 'Karuhatan/Valenzuela'], ['NLEX/SCTEX', 'Karuhatan', 'Tarlac'],
                       ['TPLEX', 'La Paz', '*']],
-  // Southbound: NLEX Connector first (trailer route), then city streets to the expressway
-  'SLEX/MCX': [['NLEX Connector', 'C-3 Road/5th Ave.', 'Magsaysay'], ['SLEX/MCX', 'Magallanes', '*']],
-  'STAR Tollway':    [['NLEX Connector', 'C-3 Road/5th Ave.', 'Magsaysay'], ['SLEX/MCX', 'Magallanes', 'Calamba'],
+  // Southbound: San Marcelino and Osmeña Highway at grade (no tolls), then SLEX from Magallanes; Cavite via Roxas Blvd
+  'SLEX/MCX': [['SLEX/MCX', 'Magallanes', '*']],
+  'STAR Tollway':    [['SLEX/MCX', 'Magallanes', 'Calamba'],
                       ['STAR Tollway', 'Calamba', '*']],
-  'CALAX':           [['NLEX Connector', 'C-3 Road/5th Ave.', 'Magsaysay'], ['SLEX/MCX', 'Magallanes', 'Mamplasan'],
+  'CALAX':           [['SLEX/MCX', 'Magallanes', 'Mamplasan'],
                       ['CALAX', 'Greenfield/Mamplasan', '*']],
-  'CAVITEX':         [['NLEX Connector', 'C-3 Road/5th Ave.', 'Magsaysay'], ['CAVITEX', 'Parañaque (Roxas Blvd.)', '*']]
+  'CAVITEX':         [['CAVITEX', 'Parañaque (Roxas Blvd.)', '*']]
 };
 
 function getTollSheet_() {

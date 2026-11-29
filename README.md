@@ -108,7 +108,8 @@ kept with a note, since the at-grade road below is the same distance. Makati CBD
 
 ## Notes
 
-- Route rules for trailers: southbound via the NLEX Connector (C-3 → Magsaysay); northbound via
+- Route rules for trailers: southbound via P. Burgos, Ayala Blvd, San Marcelino, Quirino Ave and Osmeña Hwy at grade to
+  SLEX (never C-3 or the NLEX Connector; Cavite via Roxas Blvd and CAVITEX); northbound via
   R-10 → Harbor Link (Karuhatan); Metro Manila via the Harbor Link (exit C-3 Road) and C-3; eastern cities and Rizal
   via San Marcelino St; Quezon City compares C-3 with the Mindanao Ave corridor (Metro Manila never uses the NLEX
   Connector or Osmeña); Malabon /
