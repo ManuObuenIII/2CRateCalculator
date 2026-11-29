@@ -1083,6 +1083,53 @@ function saveDriverMatrix(rows) {
 // One row covers both directions unless the reverse trip has its own row.
 // Seeded from the TRB Class 3 matrices (via expressway.ph, February 2026, VAT included). Edit rates in the sheet.
 var TOLL_TAB = 'Toll Rates (Class 3)';
+// Trailers never use the elevated Skyway (Stages 1–3) or NAIAX: their rows are removed from the toll sheet once and
+// ignored if added back. SLEX rows are the at-grade SLEX; the expressway is named "SLEX/MCX" (was "SLEX/Skyway/MCX").
+var SKYWAY_ONLY_PLAZAS = ['Buendia', 'Magallanes (Skyway)', 'Amorsolo', 'C-5', 'Skyway-NAIAX Interchange'];
+function tollName_(name) {
+  name = String(name || '').trim();
+  return /^SLEX\s*\/\s*Skyway\s*\/\s*MCX$/i.test(name) ? 'SLEX/MCX' : name;
+}
+function isSkywayToll_(name, a, b) {
+  name = tollName_(name);
+  if (/skyway|naiax|naia expressway/i.test(name)) return true;
+  if (name !== 'SLEX/MCX') return false;
+  return SKYWAY_ONLY_PLAZAS.indexOf(String(a || '').trim()) >= 0 || SKYWAY_ONLY_PLAZAS.indexOf(String(b || '').trim()) >= 0;
+}
+// One-time clean-up of the toll sheet and route sheets (Skyway / NAIAX rows out, SLEX/Skyway/MCX renamed)
+function removeSkywayTolls_(sh) {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('tolls_no_skyway_v1')) return;
+  var values = sh.getDataRange().getValues();
+  if (values.length > 1) {
+    var keep = [values[0]], changed = false;
+    for (var i = 1; i < values.length; i++) {
+      var r = values[i];
+      if (String(r[0]).trim() && isSkywayToll_(r[0], r[2], r[3])) { changed = true; continue; }
+      if (tollName_(r[0]) !== String(r[0]).trim()) { r[0] = tollName_(r[0]); changed = true; }
+      keep.push(r);
+    }
+    if (changed) {
+      sh.getRange(1, 1, values.length, values[0].length).clearContent();
+      sh.getRange(1, 1, keep.length, keep[0].length).setValues(keep);
+    }
+  }
+  var ss = dmSs_();
+  (typeof ROUTE_TABS !== 'undefined' ? ROUTE_TABS : []).forEach(function (name) {
+    var rs = ss.getSheetByName(name);
+    if (!rs || rs.getLastRow() < 2) return;
+    var rng = rs.getRange(2, 9, rs.getLastRow() - 1, 3);
+    var v = rng.getValues(), hit = false;
+    v.forEach(function (row) {
+      for (var c = 0; c < row.length; c++) {
+        var t = String(row[c]).replace(/SLEX\s*\/\s*Skyway\s*\/\s*MCX/gi, 'SLEX/MCX');
+        if (t !== String(row[c])) { row[c] = t; hit = true; }
+      }
+    });
+    if (hit) rng.setValues(v);
+  });
+  props.setProperty('tolls_no_skyway_v1', '1');
+}
 
 // n = expressway, d = direction from Manila, o = plazas in order going away from Manila,
 // p = [entry index, exit index, Class 3 toll]
@@ -1090,13 +1137,11 @@ var TOLL_SEED = [
   {"n":"NLEX Harbor Link","d":"north","o":["R-10/Port of Manila","Harbor Link Interchange","Malabon/Dagat-Dagatan","C-3 Road/5th Ave.","Karuhatan/Valenzuela"],"p":[[4,3,238],[4,0,238],[4,2,238],[3,1,238],[0,1,238]]},
   {"n":"NLEX/SCTEX","d":"north","o":["Balintawak","Mindanao Ave.","Karuhatan","Valenzuela","Meycauayan","Marilao","Ciudad de Victoria","Bocaue","Tambubong","Balagtas","Tabang","Sta. Rita","Pulilan","San Simon","San Fernando","Mexico","Angeles","Dau","Sta. Ines","Mabalacat (Mabiga)","Clark South","Porac","Floridablanca","Dinalupihan","Tipo/Subic","Clark North","Dolores","Bamban/New Clark City","Concepcion","Hacienda Luisita","Tarlac"],"p":[[0,1,254],[2,1,254],[3,1,254],[4,1,254],[5,1,254],[6,1,288],[7,1,315],[8,1,330],[9,1,408],[11,1,493],[12,1,605],[13,1,797],[14,1,943],[15,1,1059],[16,1,1198],[17,1,1232],[24,1,2569],[23,1,2193],[22,1,1824],[21,1,1555],[20,1,1352],[19,1,1319],[25,1,1400],[26,1,1430],[27,1,1561],[28,1,1635],[29,1,1912],[10,1,471],[18,1,1319],[0,2,254],[3,2,254],[4,2,254],[5,2,254],[6,2,288],[7,2,315],[8,2,330],[9,2,408],[11,2,493],[12,2,605],[13,2,797],[14,2,943],[15,2,1059],[16,2,1198],[17,2,1232],[24,2,2569],[23,2,2193],[22,2,1824],[21,2,1555],[20,2,1352],[19,2,1319],[25,2,1400],[26,2,1430],[27,2,1561],[28,2,1635],[29,2,1912],[10,2,471],[18,2,1319],[0,3,254],[4,3,254],[5,3,254],[6,3,288],[7,3,315],[8,3,330],[9,3,408],[11,3,493],[12,3,605],[13,3,797],[14,3,943],[15,3,1059],[16,3,1198],[17,3,1232],[24,3,2569],[23,3,2193],[22,3,1824],[21,3,1555],[20,3,1352],[19,3,1319],[25,3,1400],[26,3,1430],[27,3,1561],[28,3,1635],[29,3,1912],[10,3,471],[18,3,1319],[0,4,254],[5,4,254],[6,4,288],[7,4,315],[8,4,330],[9,4,408],[11,4,493],[12,4,605],[13,4,797],[14,4,943],[15,4,1059],[16,4,1198],[17,4,1232],[24,4,2569],[23,4,2193],[22,4,1824],[21,4,1555],[20,4,1352],[19,4,1319],[25,4,1400],[26,4,1430],[27,4,1561],[28,4,1635],[29,4,1912],[10,4,471],[18,4,1319],[0,5,254],[6,5,288],[7,5,315],[8,5,330],[9,5,408],[11,5,493],[12,5,605],[13,5,797],[14,5,943],[15,5,1059],[16,5,1198],[17,5,1232],[24,5,2569],[23,5,2193],[22,5,1824],[21,5,1555],[20,5,1352],[19,5,1319],[25,5,1400],[26,5,1430],[27,5,1561],[28,5,1635],[29,5,1912],[10,5,471],[18,5,1319],[0,6,288],[7,6,28],[8,6,43],[9,6,120],[11,6,205],[12,6,317],[13,6,509],[14,6,655],[15,6,771],[16,6,910],[17,6,944],[24,6,2281],[23,6,1905],[22,6,1536],[21,6,1267],[20,6,1064],[19,6,1031],[25,6,1112],[26,6,1142],[27,6,1273],[28,6,1347],[29,6,1624],[10,6,183],[18,6,1031],[0,7,315],[8,7,15],[9,7,93],[11,7,177],[12,7,290],[13,7,481],[14,7,627],[15,7,744],[16,7,882],[17,7,916],[24,7,2253],[23,7,1877],[22,7,1508],[21,7,1239],[20,7,1036],[19,7,1003],[25,7,1084],[26,7,1114],[27,7,1245],[28,7,1319],[29,7,1596],[10,7,155],[18,7,1003],[0,8,330],[9,8,78],[11,8,162],[12,8,275],[13,8,466],[14,8,613],[15,8,729],[16,8,868],[17,8,901],[24,8,2238],[23,8,1862],[22,8,1493],[21,8,1224],[20,8,1021],[19,8,988],[25,8,1069],[26,8,1099],[27,8,1230],[28,8,1304],[29,8,1581],[10,8,140],[18,8,988],[0,9,408],[11,9,85],[12,9,197],[13,9,389],[14,9,535],[15,9,651],[16,9,790],[17,9,824],[24,9,2161],[23,9,1785],[22,9,1416],[21,9,1147],[20,9,944],[19,9,911],[25,9,992],[26,9,1022],[27,9,1153],[28,9,1227],[29,9,1504],[10,9,63],[18,9,911],[0,10,471],[0,11,493],[12,11,112],[13,11,304],[14,11,450],[15,11,566],[16,11,705],[17,11,739],[24,11,2076],[23,11,1700],[22,11,1331],[21,11,1062],[20,11,859],[19,11,826],[25,11,907],[26,11,937],[27,11,1068],[28,11,1142],[29,11,1419],[18,11,826],[0,12,605],[13,12,192],[14,12,338],[15,12,454],[16,12,593],[17,12,626],[24,12,1963],[23,12,1587],[22,12,1218],[21,12,949],[20,12,746],[19,12,713],[25,12,794],[26,12,824],[27,12,955],[28,12,1029],[29,12,1306],[18,12,713],[0,13,797],[14,13,146],[15,13,262],[16,13,401],[17,13,435],[24,13,1772],[23,13,1396],[22,13,1027],[21,13,758],[20,13,555],[19,13,522],[25,13,603],[26,13,633],[27,13,764],[28,13,838],[29,13,1115],[18,13,522],[0,14,943],[15,14,116],[16,14,255],[17,14,289],[24,14,1626],[23,14,1250],[22,14,881],[21,14,612],[20,14,409],[19,14,376],[25,14,457],[26,14,487],[27,14,618],[28,14,692],[29,14,969],[18,14,376],[0,15,1059],[16,15,139],[17,15,172],[24,15,1509],[23,15,1133],[22,15,764],[21,15,495],[20,15,292],[19,15,259],[25,15,340],[26,15,370],[27,15,501],[28,15,575],[29,15,852],[18,15,259],[0,16,1198],[17,16,34],[24,16,1371],[23,16,995],[22,16,626],[21,16,357],[20,16,154],[19,16,121],[25,16,202],[26,16,232],[27,16,363],[28,16,437],[29,16,714],[18,16,121],[0,17,1232],[24,17,1337],[23,17,961],[22,17,592],[21,17,323],[20,17,120],[19,17,87],[25,17,168],[26,17,198],[27,17,329],[28,17,403],[29,17,680],[18,17,87],[0,18,1319],[0,24,2569],[23,24,377],[22,24,745],[21,24,1015],[20,24,1217],[19,24,1250],[25,24,1332],[26,24,1362],[27,24,1493],[28,24,1567],[29,24,1843],[0,23,2193],[22,23,369],[21,23,638],[20,23,841],[19,23,874],[25,23,955],[26,23,985],[27,23,1116],[28,23,1190],[29,23,1467],[0,22,1824],[21,22,269],[20,22,472],[19,22,505],[25,22,587],[26,22,617],[27,22,748],[28,22,821],[29,22,1098],[0,21,1555],[20,21,203],[19,21,236],[25,21,317],[26,21,347],[27,21,478],[28,21,552],[29,21,829],[0,20,1352],[19,20,33],[25,20,114],[26,20,144],[27,20,275],[28,20,349],[29,20,626],[0,19,1319],[25,19,81],[26,19,111],[27,19,242],[28,19,316],[29,19,593],[0,25,1400],[26,25,30],[27,25,161],[28,25,235],[29,25,512],[0,26,1430],[27,26,131],[28,26,205],[29,26,481],[0,27,1561],[28,27,74],[29,27,350],[0,28,1635],[29,28,277],[0,29,1912],[0,30,2008],[1,30,2008],[2,30,2008],[3,30,2008],[4,30,2008],[5,30,2008],[6,30,1720],[7,30,1692],[8,30,1677],[9,30,1600],[11,30,1515],[12,30,1402],[13,30,1211],[14,30,1065],[15,30,948],[16,30,810],[17,30,776],[24,30,1940],[23,30,1563],[22,30,1195],[21,30,925],[20,30,722],[19,30,689],[25,30,608],[26,30,578],[27,30,447],[28,30,373],[29,30,96]]},
   {"n":"NLEX Connector","d":"both","o":["Magsaysay","España","C-3 Road/5th Ave."],"p":[[1,0,418],[1,2,418],[0,2,418]]},
-  {"n":"Skyway Stage 3","d":"north","o":["Buendia","Quirino","Plaza Dilao","Nagtahan","E. Rodriguez","Quezon Ave.","Balintawak (Skyway 3)","NLEX-Skyway Exit Ramp"],"p":[[0,1,315],[5,1,792],[6,1,792],[0,3,315],[5,3,792],[6,3,792],[5,4,387],[6,4,387],[0,5,792],[6,5,387],[0,6,792],[0,7,792],[1,7,792],[3,7,792],[4,7,387],[5,7,387]]},
   {"n":"TPLEX","d":"north","o":["La Paz","Victoria","Gerona","Paniqui","Moncada","Carmen","Urdaneta","Binalonan","Pozorrubio","Sison","Rosario/Baguio"],"p":[[0,1,91],[2,1,84],[3,1,146],[4,1,206],[5,1,401],[6,1,557],[7,1,614],[8,1,719],[9,1,781],[0,2,175],[3,2,62],[4,2,122],[5,2,317],[6,2,473],[7,2,530],[8,2,635],[9,2,697],[0,3,237],[4,3,60],[5,3,255],[6,3,411],[7,3,468],[8,3,573],[9,3,635],[0,4,396],[5,4,195],[6,4,351],[7,4,408],[8,4,514],[9,4,575],[0,5,492],[6,5,156],[7,5,213],[8,5,318],[9,5,380],[0,6,648],[7,6,57],[8,6,162],[9,6,224],[0,7,704],[8,7,106],[9,7,167],[0,8,810],[9,8,62],[0,9,871],[0,10,933],[1,10,843],[2,10,759],[3,10,697],[4,10,637],[5,10,442],[6,10,286],[7,10,229],[8,10,124],[9,10,62]]},
-  {"n":"SLEX/Skyway/MCX","d":"south","o":["Buendia","Magallanes","Magallanes (Skyway)","Amorsolo","C-5","Merville","Skyway-NAIAX Interchange","Bicutan","Don Bosco","Sucat","Alabang","Filinvest","MCX","Susana Heights","San Pedro","Southwoods","Carmona","Mamplasan","Sta. Rosa","ABI/Greenfield","Cabuyao","Silangan","Calamba"],"p":[[7,0,218],[6,0,0],[9,0,356],[10,0,493],[12,0,626],[13,0,556],[14,0,577],[15,0,630],[16,0,650],[17,0,685],[18,0,717],[19,0,761],[20,0,790],[21,0,809],[22,0,872],[7,3,218],[6,3,0],[9,3,356],[10,3,493],[12,3,626],[13,3,556],[14,3,577],[15,3,630],[16,3,650],[17,3,685],[18,3,717],[19,3,761],[20,3,790],[21,3,809],[22,3,872],[1,5,147],[7,8,218],[6,8,0],[9,8,356],[10,8,493],[12,8,626],[13,8,556],[14,8,577],[15,8,630],[16,8,650],[17,8,685],[18,8,717],[19,8,761],[20,8,790],[21,8,809],[22,8,872],[1,7,147],[4,7,147],[2,7,218],[6,7,218],[9,7,104],[10,7,208],[11,7,225],[12,7,341],[13,7,271],[14,7,292],[15,7,345],[16,7,365],[17,7,400],[18,7,432],[19,7,476],[20,7,505],[21,7,524],[22,7,587],[6,2,0],[9,2,356],[10,2,493],[12,2,626],[13,2,556],[14,2,577],[15,2,630],[16,2,650],[17,2,685],[18,2,717],[19,2,761],[20,2,790],[21,2,809],[22,2,872],[1,9,252],[4,9,252],[6,9,356],[10,9,104],[11,9,121],[12,9,237],[13,9,167],[14,9,188],[15,9,241],[16,9,261],[17,9,296],[18,9,328],[19,9,372],[20,9,401],[21,9,420],[22,9,483],[1,10,356],[4,10,356],[6,10,493],[11,10,17],[12,10,133],[13,10,63],[14,10,84],[15,10,137],[16,10,157],[17,10,192],[18,10,224],[19,10,268],[20,10,297],[21,10,316],[22,10,379],[1,11,373],[4,11,373],[12,11,116],[13,11,46],[14,11,68],[15,11,120],[16,11,141],[17,11,176],[18,11,207],[19,11,252],[20,11,280],[21,11,300],[22,11,362],[1,12,489],[4,12,489],[6,12,626],[13,12,70],[14,12,91],[15,12,144],[16,12,164],[17,12,199],[18,12,231],[19,12,275],[20,12,304],[21,12,323],[22,12,386],[1,13,419],[4,13,419],[6,13,556],[14,13,21],[15,13,74],[16,13,94],[17,13,129],[18,13,161],[19,13,205],[20,13,234],[21,13,253],[22,13,316],[1,14,440],[4,14,440],[6,14,577],[15,14,52],[16,14,73],[17,14,108],[18,14,139],[19,14,184],[20,14,212],[21,14,232],[22,14,295],[1,15,493],[4,15,493],[6,15,630],[16,15,21],[17,15,56],[18,15,87],[19,15,132],[20,15,160],[21,15,180],[22,15,242],[1,16,513],[4,16,513],[6,16,650],[17,16,35],[18,16,66],[19,16,111],[20,16,139],[21,16,159],[22,16,222],[1,17,548],[4,17,548],[6,17,685],[18,17,31],[19,17,76],[20,17,104],[21,17,124],[22,17,187],[1,18,580],[4,18,580],[6,18,717],[19,18,45],[20,18,73],[21,18,93],[22,18,155],[1,19,624],[4,19,624],[6,19,761],[20,19,28],[21,19,48],[22,19,111],[1,20,653],[4,20,653],[6,20,790],[21,20,20],[22,20,82],[1,21,672],[4,21,672],[6,21,809],[22,21,63],[1,22,735],[4,22,735],[6,22,872]]},
+  {"n":"SLEX/MCX","d":"south","o":["Buendia","Magallanes","Magallanes (Skyway)","Amorsolo","C-5","Merville","Skyway-NAIAX Interchange","Bicutan","Don Bosco","Sucat","Alabang","Filinvest","MCX","Susana Heights","San Pedro","Southwoods","Carmona","Mamplasan","Sta. Rosa","ABI/Greenfield","Cabuyao","Silangan","Calamba"],"p":[[7,0,218],[6,0,0],[9,0,356],[10,0,493],[12,0,626],[13,0,556],[14,0,577],[15,0,630],[16,0,650],[17,0,685],[18,0,717],[19,0,761],[20,0,790],[21,0,809],[22,0,872],[7,3,218],[6,3,0],[9,3,356],[10,3,493],[12,3,626],[13,3,556],[14,3,577],[15,3,630],[16,3,650],[17,3,685],[18,3,717],[19,3,761],[20,3,790],[21,3,809],[22,3,872],[1,5,147],[7,8,218],[6,8,0],[9,8,356],[10,8,493],[12,8,626],[13,8,556],[14,8,577],[15,8,630],[16,8,650],[17,8,685],[18,8,717],[19,8,761],[20,8,790],[21,8,809],[22,8,872],[1,7,147],[4,7,147],[2,7,218],[6,7,218],[9,7,104],[10,7,208],[11,7,225],[12,7,341],[13,7,271],[14,7,292],[15,7,345],[16,7,365],[17,7,400],[18,7,432],[19,7,476],[20,7,505],[21,7,524],[22,7,587],[6,2,0],[9,2,356],[10,2,493],[12,2,626],[13,2,556],[14,2,577],[15,2,630],[16,2,650],[17,2,685],[18,2,717],[19,2,761],[20,2,790],[21,2,809],[22,2,872],[1,9,252],[4,9,252],[6,9,356],[10,9,104],[11,9,121],[12,9,237],[13,9,167],[14,9,188],[15,9,241],[16,9,261],[17,9,296],[18,9,328],[19,9,372],[20,9,401],[21,9,420],[22,9,483],[1,10,356],[4,10,356],[6,10,493],[11,10,17],[12,10,133],[13,10,63],[14,10,84],[15,10,137],[16,10,157],[17,10,192],[18,10,224],[19,10,268],[20,10,297],[21,10,316],[22,10,379],[1,11,373],[4,11,373],[12,11,116],[13,11,46],[14,11,68],[15,11,120],[16,11,141],[17,11,176],[18,11,207],[19,11,252],[20,11,280],[21,11,300],[22,11,362],[1,12,489],[4,12,489],[6,12,626],[13,12,70],[14,12,91],[15,12,144],[16,12,164],[17,12,199],[18,12,231],[19,12,275],[20,12,304],[21,12,323],[22,12,386],[1,13,419],[4,13,419],[6,13,556],[14,13,21],[15,13,74],[16,13,94],[17,13,129],[18,13,161],[19,13,205],[20,13,234],[21,13,253],[22,13,316],[1,14,440],[4,14,440],[6,14,577],[15,14,52],[16,14,73],[17,14,108],[18,14,139],[19,14,184],[20,14,212],[21,14,232],[22,14,295],[1,15,493],[4,15,493],[6,15,630],[16,15,21],[17,15,56],[18,15,87],[19,15,132],[20,15,160],[21,15,180],[22,15,242],[1,16,513],[4,16,513],[6,16,650],[17,16,35],[18,16,66],[19,16,111],[20,16,139],[21,16,159],[22,16,222],[1,17,548],[4,17,548],[6,17,685],[18,17,31],[19,17,76],[20,17,104],[21,17,124],[22,17,187],[1,18,580],[4,18,580],[6,18,717],[19,18,45],[20,18,73],[21,18,93],[22,18,155],[1,19,624],[4,19,624],[6,19,761],[20,19,28],[21,19,48],[22,19,111],[1,20,653],[4,20,653],[6,20,790],[21,20,20],[22,20,82],[1,21,672],[4,21,672],[6,21,809],[22,21,63],[1,22,735],[4,22,735],[6,22,872]]},
   {"n":"STAR Tollway","d":"south","o":["Calamba","Sto. Tomas","Tanauan","Malvar","Sto. Toribio","Lipa","Ibaan","Batangas"],"p":[[0,1,102],[2,1,40],[3,1,87],[4,1,145],[5,1,179],[6,1,270],[0,2,131],[3,2,47],[4,2,105],[5,2,139],[6,2,230],[0,3,174],[4,3,59],[5,3,92],[6,3,183],[0,4,228],[5,4,34],[6,4,125],[0,5,259],[6,5,92],[0,6,343],[0,7,405],[1,7,337],[2,7,297],[3,7,251],[4,7,193],[5,7,159],[6,7,67]]},
   {"n":"CALAX","d":"south","o":["Greenfield/Mamplasan","Technopark","Laguna Blvd.","Sta. Rosa/Tagaytay","Silang East","Silang Interchange"],"p":[[2,1,45],[3,1,89],[4,1,146],[0,2,91],[3,2,43],[4,2,100],[0,3,134],[4,3,83],[0,4,192],[0,5,244],[1,5,199],[2,5,153],[3,5,136],[4,5,52]]},
   {"n":"CAVITEX","d":"south","o":["Parañaque (Roxas Blvd.)","C5 Rd. Ext./C.P. Garcia","Sucat Rd./Dr. A. Santos Ave.","Bacoor/Zapote","Kawit"],"p":[[0,3,117],[4,3,264],[2,3,114],[0,4,381],[2,4,378],[0,1,114],[3,1,114],[4,1,378]]},
-  {"n":"NAIAX","d":"south","o":["Skyway-NAIAX Interchange","Andrews Ave./Terminal 3","Aurora Blvd. (Tramo)","NAIA Terminal 3","NAIA Terminal 1","NAIA Terminal 2","Entertainment City","Macapagal Blvd.","CAVITEX"],"p":[[0,1,0],[4,1,134],[5,1,134],[6,1,134],[7,1,134],[8,1,134],[0,4,134],[2,4,134],[6,4,104],[7,4,104],[8,4,104],[0,5,134],[2,5,134],[6,5,104],[7,5,104],[8,5,104],[0,6,134],[2,6,134],[0,7,134],[2,7,134],[0,8,134],[2,8,134],[4,3,134],[5,3,134],[6,3,134],[7,3,134],[8,3,134]]}
 ];
 
 // Exits used to suggest toll routes from the destination: [expressway, exit, lat, lng, note].
@@ -1123,14 +1168,14 @@ var TOLL_EXITS = [
   ['TPLEX', 'Carmen', 15.880, 120.605], ['TPLEX', 'Urdaneta', 15.976, 120.571],
   ['TPLEX', 'Binalonan', 16.050, 120.594], ['TPLEX', 'Pozorrubio', 16.111, 120.545],
   ['TPLEX', 'Sison', 16.170, 120.515], ['TPLEX', 'Rosario/Baguio', 16.230, 120.487],
-  ['SLEX/Skyway/MCX', 'Bicutan', 14.488, 121.045], ['SLEX/Skyway/MCX', 'Sucat', 14.463, 121.046],
-  ['SLEX/Skyway/MCX', 'Alabang', 14.420, 121.045], ['SLEX/Skyway/MCX', 'Filinvest', 14.412, 121.042],
-  ['SLEX/Skyway/MCX', 'MCX', 14.395, 121.045], ['SLEX/Skyway/MCX', 'Susana Heights', 14.375, 121.050],
-  ['SLEX/Skyway/MCX', 'San Pedro', 14.358, 121.058], ['SLEX/Skyway/MCX', 'Southwoods', 14.330, 121.066],
-  ['SLEX/Skyway/MCX', 'Carmona', 14.310, 121.070], ['SLEX/Skyway/MCX', 'Mamplasan', 14.290, 121.077],
-  ['SLEX/Skyway/MCX', 'Sta. Rosa', 14.268, 121.093], ['SLEX/Skyway/MCX', 'ABI/Greenfield', 14.252, 121.112],
-  ['SLEX/Skyway/MCX', 'Cabuyao', 14.240, 121.130], ['SLEX/Skyway/MCX', 'Silangan', 14.225, 121.150],
-  ['SLEX/Skyway/MCX', 'Calamba', 14.205, 121.160],
+  ['SLEX/MCX', 'Bicutan', 14.488, 121.045], ['SLEX/MCX', 'Sucat', 14.463, 121.046],
+  ['SLEX/MCX', 'Alabang', 14.420, 121.045], ['SLEX/MCX', 'Filinvest', 14.412, 121.042],
+  ['SLEX/MCX', 'MCX', 14.395, 121.045], ['SLEX/MCX', 'Susana Heights', 14.375, 121.050],
+  ['SLEX/MCX', 'San Pedro', 14.358, 121.058], ['SLEX/MCX', 'Southwoods', 14.330, 121.066],
+  ['SLEX/MCX', 'Carmona', 14.310, 121.070], ['SLEX/MCX', 'Mamplasan', 14.290, 121.077],
+  ['SLEX/MCX', 'Sta. Rosa', 14.268, 121.093], ['SLEX/MCX', 'ABI/Greenfield', 14.252, 121.112],
+  ['SLEX/MCX', 'Cabuyao', 14.240, 121.130], ['SLEX/MCX', 'Silangan', 14.225, 121.150],
+  ['SLEX/MCX', 'Calamba', 14.205, 121.160],
   ['STAR Tollway', 'Sto. Tomas', 14.110, 121.145], ['STAR Tollway', 'Tanauan', 14.085, 121.130],
   ['STAR Tollway', 'Malvar', 14.045, 121.160], ['STAR Tollway', 'Sto. Toribio', 13.990, 121.145],
   ['STAR Tollway', 'Lipa', 13.945, 121.150], ['STAR Tollway', 'Ibaan', 13.830, 121.135],
@@ -1150,10 +1195,10 @@ var TOLL_CHAINS = {
   'TPLEX':           [['NLEX Harbor Link', 'R-10/Port of Manila', 'Karuhatan/Valenzuela'], ['NLEX/SCTEX', 'Karuhatan', 'Tarlac'],
                       ['TPLEX', 'La Paz', '*']],
   // Southbound: NLEX Connector first (trailer route), then city streets to the expressway
-  'SLEX/Skyway/MCX': [['NLEX Connector', 'C-3 Road/5th Ave.', 'Magsaysay'], ['SLEX/Skyway/MCX', 'Magallanes', '*']],
-  'STAR Tollway':    [['NLEX Connector', 'C-3 Road/5th Ave.', 'Magsaysay'], ['SLEX/Skyway/MCX', 'Magallanes', 'Calamba'],
+  'SLEX/MCX': [['NLEX Connector', 'C-3 Road/5th Ave.', 'Magsaysay'], ['SLEX/MCX', 'Magallanes', '*']],
+  'STAR Tollway':    [['NLEX Connector', 'C-3 Road/5th Ave.', 'Magsaysay'], ['SLEX/MCX', 'Magallanes', 'Calamba'],
                       ['STAR Tollway', 'Calamba', '*']],
-  'CALAX':           [['NLEX Connector', 'C-3 Road/5th Ave.', 'Magsaysay'], ['SLEX/Skyway/MCX', 'Magallanes', 'Mamplasan'],
+  'CALAX':           [['NLEX Connector', 'C-3 Road/5th Ave.', 'Magsaysay'], ['SLEX/MCX', 'Magallanes', 'Mamplasan'],
                       ['CALAX', 'Greenfield/Mamplasan', '*']],
   'CAVITEX':         [['NLEX Connector', 'C-3 Road/5th Ave.', 'Magsaysay'], ['CAVITEX', 'Parañaque (Roxas Blvd.)', '*']]
 };
@@ -1166,7 +1211,7 @@ function getTollSheet_() {
     var rows = [['Expressway', 'Direction from Manila', 'Entry', 'Exit', 'Toll Class 3 (PHP)']];
     TOLL_SEED.forEach(function (x) {
       x.p.forEach(function (p) {
-        rows.push([x.n, dirLabel_(x.d), x.o[p[0]], x.o[p[1]], p[2]]);
+        if (!isSkywayToll_(x.n, x.o[p[0]], x.o[p[1]])) rows.push([x.n, dirLabel_(x.d), x.o[p[0]], x.o[p[1]], p[2]]);
       });
     });
     sh.getRange(1, 1, rows.length, 5).setValues(rows);
@@ -1197,6 +1242,7 @@ function dirLabel_(d) { return d === 'south' ? 'Southbound' : (d === 'both' ? 'B
 
 function readTollRates_() {
   var sh = getTollSheet_();
+  try { removeSkywayTolls_(sh); } catch (e) { console.error('Skyway toll clean-up: ' + e.message); }
   var values = sh.getDataRange().getValues();
   // Sheets seeded before the trailer route change list the NLEX Connector as northbound only: fix once
   for (var r = 1; r < values.length; r++) {
@@ -1207,9 +1253,10 @@ function readTollRates_() {
   }
   var byName = {}, list = [];
   for (var i = 1; i < values.length; i++) {
-    var name = String(values[i][0] || '').trim();
+    var name = tollName_(values[i][0]);
     var a = String(values[i][2] || '').trim();
     var b = String(values[i][3] || '').trim();
+    if (isSkywayToll_(name, a, b)) continue;   // trailers never use the Skyway or NAIAX
     var t = values[i][4];
     if (!name || !a || !b || a === b || t === '' || t === null || isNaN(Number(t))) continue;
     var x = byName[name];
@@ -1507,6 +1554,8 @@ function getBrokersClients() {
               cityCode: psgc_(x.v[7]) };
     a.area = composeAddress_({ barangay: a.barangay, city: a.city, province: a.province });
     a.address = composeAddress_(a) || x.v[6];
+    // Outside the trucking service area (Visayas, Mindanao, islands): kept in the sheet, left out of the calculator
+    try { a.coverage = addressCoverage_(a); } catch (e) { a.coverage = ''; }
     return a;
   });
   if (!BROKER_CALL_) {   // admins see who can sign in to the portal for each brokerage
@@ -1830,7 +1879,7 @@ function parseSegs_(text) {
     if (i < 0) return null;
     var ab = part.slice(i + 1).split('>');
     if (ab.length !== 2) return null;
-    var s = { x: part.slice(0, i).trim(), a: ab[0].trim(), b: ab[1].trim() };
+    var s = { x: tollName_(part.slice(0, i)), a: ab[0].trim(), b: ab[1].trim() };
     return s.x && s.a && s.b ? s : null;
   }).filter(Boolean);
 }
@@ -1878,8 +1927,11 @@ function writeSeedTable_(sh, head, rows, lists, widths) {
 }
 
 // Creates any routing sheet that is missing, from RouteSeed.gs. Existing sheets are never overwritten.
+var SEED_MISSING_ = 'RouteSeed.gs is missing from the Apps Script project. Add it (+ → Script, name it RouteSeed) and paste the file in.';
 function seedRouteDb_() {
   var ss = dmSs_();
+  var need = ROUTE_TABS.concat([PROHIBITED_TAB, DEST_TAB]).some(function (n) { return !ss.getSheetByName(n); });
+  if (need && typeof ROUTE_SEED === 'undefined') throw new Error(SEED_MISSING_);
   var today = dateKey_(new Date());
   ROUTE_TABS.forEach(function (name) {
     if (ss.getSheetByName(name)) return;
@@ -1938,6 +1990,17 @@ function routeDb_() {
       return a;
     } catch (e) { /* rebuild */ }
   }
+  try {
+    ROUTE_DB_MEMO_ = routeDbFromSheets_(cache);
+  } catch (e) {
+    // The sheets could not be created or read (e.g. no edit access): use the starting data so the app keeps working
+    console.error('Route database sheets: ' + e.message);
+    ROUTE_DB_MEMO_ = routeDbFromSeed_();
+  }
+  return ROUTE_DB_MEMO_;
+}
+
+function routeDbFromSheets_(cache) {
   seedRouteDb_();
   var ss = dmSs_();
   var places = getPlacesData_();
@@ -1990,8 +2053,51 @@ function routeDb_() {
   });
   try { cache.putAll({ routedb_dest_v1: JSON.stringify(dest), routedb_routes_v1: JSON.stringify(rt) }, 300); } catch (e) { /* fine without */ }
   for (var k2 in rt) dest[k2] = rt[k2];
-  ROUTE_DB_MEMO_ = dest;
   return dest;
+}
+
+// The same structure as routeDb_, built from RouteSeed.gs (used only when the sheets cannot be read)
+function routeDbFromSeed_() {
+  if (typeof ROUTE_SEED === 'undefined') throw new Error(SEED_MISSING_);
+  var places = getPlacesData_();
+  var keyOf = {}, nameOf = {};
+  places.p.forEach(function (p) { keyOf[p[1]] = p[0]; nameOf[p[0]] = p[1]; });
+  var db = { provinces: [], prov: {}, city: {}, brgy: {}, urls: {}, routes: {}, prohibited: [], routeUrls: {} };
+  DEST_PROVINCE_SEED.forEach(function (p) {
+    var key = keyOf[p[0]];
+    if (!key) return;
+    db.provinces.push(key);
+    db.prov[key] = { c: p[5], l: 'Road', r: p[3], a: splitIds_(p[4]), n: '', g: p[1], s: p[2] };
+  });
+  places.c.forEach(function (c) {
+    var o = db.prov[c[2]] ? DEST_CITY_SEED[nameOf[c[2]] + '|' + c[1]] : null;
+    if (o) db.city[c[0]] = { p: c[2], r: o[0], a: splitIds_(o[1]), c: o[2], l: o[3] || 'Road', n: o[4] || '' };
+    else if (db.prov[c[2]]) db.city[c[0]] = { p: c[2], r: '', a: [], c: '', l: 'Road', n: '' };
+  });
+  DEST_BARANGAY_SEED.forEach(function (b) {
+    var key = keyOf[b[0]];
+    var city = places.c.filter(function (c) { return c[2] === key && c[1] === b[1]; })[0];
+    if (city) db.brgy[city[0] + '|' + b[2].toLowerCase()] = { p: key, r: '', a: [], c: b[4], l: b[3], n: b[5] };
+  });
+  ROUTE_SEED.forEach(function (r) {
+    db.routes[r[1]] = { id: r[1], name: r[2], corridor: r[3], dir: normDir_(r[4]), roads: r[5],
+      stops: String(r[6]).split('>').map(function (x) { return x.trim(); }).filter(Boolean), entry: stopNum_(r[7]), exit: stopNum_(r[8]),
+      segs: parseSegs_(r[9]), cont: r[10], cond: r[11], ban: r[12], height: '', weight: '', status: 'Proposed', approvedBy: '', updated: '',
+      notes: r[13], sheet: r[0] };
+  });
+  PROHIBITED_SEED.forEach(function (r) { db.prohibited.push({ road: r[0], words: r[1].split(',').map(function (w) { return w.trim(); }) }); });
+  return db;
+}
+
+// Service coverage of a saved delivery address (Served, For Review or Not Served)
+function addressCoverage_(a) {
+  if (a.cityCode) return destRule_(a.cityCode, a.barangay).coverage;
+  var db = routeDb_(), places = getPlacesData_();
+  var name = String(a.province || '').toLowerCase().replace(/^metro manila.*/, 'metro manila (ncr)');
+  for (var i = 0; i < places.p.length; i++) {
+    if (places.p[i][1].toLowerCase() === name) return db.prov[places.p[i][0]] ? (db.prov[places.p[i][0]].c || 'Served') : 'Not Served';
+  }
+  return 'Not Served';
 }
 
 // Coverage and fixed route of one delivery point: barangay row → municipality row → province row

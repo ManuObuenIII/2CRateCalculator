@@ -2770,6 +2770,8 @@
     // (on a Metro Manila trip any exit can be used, e.g. NLEX Karuhatan back down to Mindanao Ave.)
     function outbound(x, a, b) { return x.dir === 'both' || tollDir === 'metro' || x.points.indexOf(b) > x.points.indexOf(a); }
     function segOneWay(s) { return tollRate(s.x, s.a, s.b); }
+    // "SLEX/Skyway/MCX" on older proposals is the at-grade SLEX, now "SLEX/MCX" (trailers never use the Skyway)
+    function tollName(n) { return /^SLEX\s*\/\s*Skyway\s*\/\s*MCX$/i.test(String(n || '').trim()) ? 'SLEX/MCX' : n; }
     function segBack(s) { var v = tollRate(s.x, s.b, s.a); return v === null ? segOneWay(s) : v; }
 
     function kmBetween(lat1, lng1, lat2, lng2) {
@@ -3148,7 +3150,7 @@
       var ow = 0, bk = 0;
       var lines = route.map(function (s) {
         ow += s.oneWay; bk += s.back;
-        return esc(s.expressway) + ': ' + esc(s.entry) + ' → ' + esc(s.exit) + ' ' + fmt(s.oneWay)
+        return esc(tollName(s.expressway)) + ': ' + esc(s.entry) + ' → ' + esc(s.exit) + ' ' + fmt(s.oneWay)
           + (s.back !== s.oneWay ? ' (back ' + fmt(s.back) + ')' : '');
       });
       var f = lines.join('<br>') + '<br>Class 3' + (r.tollDirection ? ', ' + ({ metro: 'Metro Manila', north: 'northbound', south: 'southbound' })[r.tollDirection] : '')
@@ -3364,6 +3366,9 @@
     function findAddress(id) { return BC.addresses.filter(function (a) { return a.id === id; })[0] || null; }
     function clientsOf(id) { return BC.clients.filter(function (c) { return c.brokerId === id; }); }
     function addressesOf(id) { return BC.addresses.filter(function (a) { return a.clientId === id; }); }
+    // Visayas, Mindanao and island addresses (Destination Index: Not Served) stay saved but are not offered for trips
+    function outOfArea(a) { return !!a && a.coverage === 'Not Served'; }
+    function servedAddressesOf(id) { return addressesOf(id).filter(function (a) { return !outOfArea(a); }); }
     function currentBroker() { return findBroker(document.getElementById('brokerSel').value); }
     function currentClient() {
       var c = findClient(document.getElementById('clientSel').value);
@@ -3462,9 +3467,11 @@
         sel.innerHTML = option('', 'Choose the client first', true);
         sel.disabled = true;
       } else {
-        var list = addressesOf(client.id);
+        var list = servedAddressesOf(client.id);
+        var hidden = addressesOf(client.id).length - list.length;
         if (!list.length) {
-          sel.innerHTML = option('', 'No addresses yet for ' + client.name + '. Add them in Brokerages & clients.', true);
+          sel.innerHTML = option('', hidden ? 'No addresses in the service area (mainland Luzon) for ' + client.name + '.'
+            : 'No addresses yet for ' + client.name + '. Add them in Brokerages & clients.', true);
           sel.disabled = true;
         } else {
           var pick = list.length === 1 ? list[0].id : keep;   // a single address is picked for you
@@ -3569,7 +3576,8 @@
       setList('addrList', !client ? '<div class="empty-line">Pick or add a client first.</div>'
         : !addrs.length ? '<div class="empty-line">No delivery addresses yet for ' + esc(client.name) + '.</div>'
         : addrs.map(function (a) {
-          return itemHtml({ name: esc(a.city), sub: esc(a.address), edit: "editAddress('" + a.id + "')", remove: "removeAddress('" + a.id + "')" });
+          return itemHtml({ name: esc(a.city), sub: esc(a.address) + (outOfArea(a) ? ' · <b>Outside the service area: not offered in the calculator</b>' : ''),
+                            edit: "editAddress('" + a.id + "')", remove: "removeAddress('" + a.id + "')" });
         }).join(''), selClientId + '|' + addrs.length);
     }
 
@@ -5219,7 +5227,7 @@
       locateDest();
       pickedRouteId = rec.routeId || '';
       if (rec.tollDirection) setDir(rec.tollDirection, true, true);
-      tollSegs = (rec.tollRoute || []).map(function (sg) { return { x: sg.expressway, a: sg.entry, b: sg.exit }; });
+      tollSegs = (rec.tollRoute || []).map(function (sg) { return { x: tollName(sg.expressway), a: sg.entry, b: sg.exit }; });
       segSource = tollSegs.length ? 'manual' : 'none';
       appliedSugg = -1;
       updateTollTotal();
@@ -5354,7 +5362,7 @@
       if (rec.truckSkyway) route.push('<b>No Skyway:</b> trailers stay on the at-grade roads (Osmeña Highway, SLEX).');
       var tolls = rec.tollRoute || [];
       if (tolls.length) {
-        route.push('Tolls (Class 3): ' + tolls.map(function (t) { return esc(t.expressway) + ' ' + esc(t.entry) + ' → ' + esc(t.exit) + ' ' + fmt(t.oneWay) + (t.back !== t.oneWay ? ' / back ' + fmt(t.back) : ''); }).join('; ')
+        route.push('Tolls (Class 3): ' + tolls.map(function (t) { return esc(tollName(t.expressway)) + ' ' + esc(t.entry) + ' → ' + esc(t.exit) + ' ' + fmt(t.oneWay) + (t.back !== t.oneWay ? ' / back ' + fmt(t.back) : ''); }).join('; ')
           + '. <b>Toll money for the round trip: ' + fmt(rec.tollFee) + '</b>.');
       } else if (Number(rec.tollFee)) route.push('<b>Toll money for the round trip: ' + fmt(rec.tollFee) + '</b>.');
       if (route.length) h += section('Route') + '<div class="note">' + route.join('<br>') + '</div>';

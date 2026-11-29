@@ -47,6 +47,10 @@ container tractor-trailer (Class 3). Everything below is edited in the sheets; t
   cost sheet) or Suspended (not used; the destination is flagged for Operations review).
 - **Prohibited Roads**: matched against Google's step descriptions (Skyway, NAIAX, Kennon Road, Olalia Road,
   Daang Pari, ferries). A route that uses one is flagged as non-compliant on the cost sheet.
+- **Toll Rates (Class 3)**: Skyway Stage 3 and NAIAX rows, and the elevated-Skyway plazas, are removed once and ignored
+  if added back. The at-grade SLEX is named `SLEX/MCX` (formerly `SLEX/Skyway/MCX`).
+- Saved addresses outside the service area (Visayas, Mindanao, islands) stay in the Client Addresses sheet but are not
+  offered in the calculator's Delivery address dropdown; the Brokerages & clients tab marks them.
 - In the calculator the delivery address picks its assigned route automatically (option 1); options 2 and 3 can be
   chosen instead. The map, distance and tolls follow the chosen route.
 - Run `testRouteDb` once from the Apps Script editor to create the sheets and check that every Route ID exists.
