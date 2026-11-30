@@ -12,8 +12,11 @@ var ORIGIN_LABEL = 'Manila Port';
 // ---------- App version and "What's new" ----------
 // Raise APP_VERSION with every release. Open pages check it every few minutes and offer "Update now" when it changes.
 // Each release has notes for the 2C team and for brokerages; each account sees only its own.
-var APP_VERSION = '2026.11.30.2';
+var APP_VERSION = '2026.11.30.3';
 var RELEASE_NOTES = [
+  { v: '2026.11.30.3', date: '2026-11-30',
+    team: ['The button in sign-in emails now opens the app directly (brokerages: straight to the portal sign-in), on any phone or computer.'],
+    broker: ['The button in your sign-in email now opens the portal sign-in directly.'] },
   { v: '2026.11.30.2', date: '2026-11-30',
     team: ['The brokerage portal link always opens the brokerage view, even on your own computer: use it to test a brokerage account.',
            'Only the owner and the Google accounts on Settings → Team get the team app; everyone else gets the brokerage sign-in.',
@@ -60,6 +63,15 @@ var FAVICON_URL = 'https://manuobueniii.github.io/2CRateCalculator/assets/favico
 var PORTAL_PAGE = 'https://manuobueniii.github.io/2CRateCalculator/portal/';
 // The portal deployment's address. Settings → Brokerage portal link overrides it when set.
 var PORTAL_URL_DEFAULT = 'https://script.google.com/macros/s/AKfycbwayUIlMOZnLgQ7H-FiThryPfalQtvMfg-D3LUywyMduXx1y00i7pXtSf1e4goPojx_/exec';
+// What the sign-in email buttons open: the app itself on Google (script.google.com), which opens on every phone,
+// computer and mail app. The GitHub pages are only the installable shells; on iPhones, in-app browsers and networks
+// that can't reach github.io they stop at a "tap to open" screen or don't load.
+function appDirectUrl_(portal) {
+  var url = String(settings_().portal_url || '').trim() || PORTAL_URL_DEFAULT;
+  if (!/^https:\/\/script\.google\.com\//.test(url)) return portal ? portalLink_() : (String(settings_().team_app_url || '').trim() || TEAM_APP_URL_DEFAULT);
+  url = url.replace(/[?#].*$/, '');
+  return portal ? url + '?portal=broker' : url;
+}
 function portalLink_() {
   var url = String(settings_().portal_url || '').trim() || PORTAL_URL_DEFAULT;
   return url ? PORTAL_PAGE + '#' + url : '';
@@ -529,14 +541,13 @@ function teamUsersStatus_() {
 }
 function sendTeamInvite_(email, temp, isReset) {
   var who = signatory_();
-  var app = String(settings_().team_app_url || '').trim() || TEAM_APP_URL_DEFAULT;
   var company = who.company || '2C Trucking';
   return sendSignInEmail_({
-    to: email, temp: temp, url: app, button: 'Open 2C Calculator',
+    to: email, temp: temp, url: appDirectUrl_(false), button: 'Open 2C Calculator',
     subject: '2C Calculator – your team sign-in',
     intro: [(isReset ? 'Your password for the ' : 'You now have a sign-in for the ') + company + ' trailer rate calculator (2C Calculator)' + (isReset ? ' has been reset.' : '.')],
     after: ['Press the button, sign in with the username and password above, and choose your own password the first time. You stay signed in on that device for ' + TEAM_SESSION_DAYS + ' days.',
-            'On a phone, add the app to your home screen: Chrome shows an "Install app" button; in Safari use Share, then "Add to Home Screen".']
+            'On a phone, after you sign in, add it to your home screen: in Chrome use the ⋮ menu, then "Add to Home screen"; in Safari use Share, then "Add to Home Screen".']
   });
 }
 // Sign-in emails (team and brokerages): username and password in a box, and a button to open the app (the link itself
@@ -628,7 +639,7 @@ function addPortalUser(brokerId, email) {
     else sh.appendRow(row);
     try { CacheService.getScriptCache().remove('pfail_' + email); } catch (e) { /* fine */ }
     var mailed = sendPortalInvite_(email, temp, broker.v[1], !!found);
-    return { email: email, tempPassword: temp, mailed: mailed, link: portalLink_(), users: portalUsersOf_(brokerId) };
+    return { email: email, tempPassword: temp, mailed: mailed, link: appDirectUrl_(true), users: portalUsersOf_(brokerId) };
   });
 }
 function removePortalUser(email) {
@@ -648,12 +659,12 @@ function sendPortalInvite_(email, temp, brokerName, isReset) {
   var who = signatory_();
   var company = who.company || '2C Trucking';
   return sendSignInEmail_({
-    to: email, temp: temp, url: portalLink_(), button: 'Open the brokerage portal',
+    to: email, temp: temp, url: appDirectUrl_(true), button: 'Open the brokerage portal',
     subject: company + ' brokerage portal – your sign-in details',
     intro: [(isReset ? 'Your password for the ' : 'You have been given access to the ') + company + ' brokerage portal for ' + brokerName + (isReset ? ' has been reset.' : '.'),
             'Use it to price trailer trips for your clients and download the client proposal.'],
     after: ['Press the button, sign in with the username and password above, and choose your own password the first time.',
-            'On a phone you can add the portal to your home screen: Chrome shows an "Install app" button; in Safari use Share, then "Add to Home Screen".']
+            'On a phone, after you sign in, add the portal to your home screen: in Chrome use the ⋮ menu, then "Add to Home screen"; in Safari use Share, then "Add to Home Screen".']
   });
 }
 // Portal: email + password → a session token the page sends with every later call

@@ -98,7 +98,9 @@ who is using an Execute-as-me app, so:
   remembered on that device.
 - Sign-in emails (team and brokerages) show the username (always the person's email address) and the temporary
   password in a box, and a button that opens the app; the long link is not printed (only the plain-text copy for mail
-  apps without HTML carries it).
+  apps without HTML carries it). The button goes straight to the app on Google (`…/exec`, brokerages `…/exec?portal=broker`,
+  from Settings → Brokerage portal link), not to the GitHub pages: those stop at a "tap to open" screen on iPhones and
+  in-app browsers, and don't load on networks that can't reach github.io.
 
 ## App version and "What's new"
 
