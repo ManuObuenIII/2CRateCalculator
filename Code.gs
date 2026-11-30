@@ -12,8 +12,12 @@ var ORIGIN_LABEL = 'Manila Port';
 // ---------- App version and "What's new" ----------
 // Raise APP_VERSION with every release. Open pages check it every few minutes and offer "Update now" when it changes.
 // Each release has notes for the 2C team and for brokerages; each account sees only its own.
-var APP_VERSION = '2026.11.30.3';
+var APP_VERSION = '2026.11.30.4';
 var RELEASE_NOTES = [
+  { v: '2026.11.30.4', date: '2026-11-30',
+    team: ['ERP API: saved proposals are sent to the ERP every 10 minutes (Settings → ERP API).',
+           'Settings saved twice in the sheet now save correctly.'],
+    broker: [] },
   { v: '2026.11.30.3', date: '2026-11-30',
     team: ['The button in sign-in emails now opens the app directly (brokerages: straight to the portal sign-in), on any phone or computer.'],
     broker: ['The button in your sign-in email now opens the portal sign-in directly.'] },
@@ -230,6 +234,7 @@ var SETTING_DEFS = [
   ['portal_admin_pct', 'Brokerage portal: admin %', 5, 'number', 'Used for proposals a brokerage generates in the portal'],
   ['portal_net_pct', 'Brokerage portal: target net income %', 20, 'number', 'Used for proposals a brokerage generates in the portal'],
   ['team_app_url', 'Team app link', 'https://manuobueniii.github.io/2CRateCalculator/', 'text', 'The link team members open. Sent in their team sign-in email'],
+  ['erp_api_url', 'ERP API address', '', 'text', 'The https:// address the ERP developer gives you. Saved proposals are posted there as JSON'],
   ['portal_url', 'Brokerage portal link', 'https://script.google.com/macros/s/AKfycbwayUIlMOZnLgQ7H-FiThryPfalQtvMfg-D3LUywyMduXx1y00i7pXtSf1e4goPojx_/exec', 'text', 'The portal deployment\'s web app URL. Included in the sign-in email sent to new portal users']
 ];
 var SETTINGS_MEMO_ = null;
@@ -322,7 +327,8 @@ function getSettings() {
     items: SETTING_DEFS.map(function (d) { return { key: d[0], label: d[1], type: d[3], notes: d[4], value: s[d[0]] }; }),
     url: 'https://docs.google.com/spreadsheets/d/' + DRIVER_MATRIX_ID + '/edit#gid=' + getSettingsSheet_().getSheetId(),
     user: currentUserEmail_(),
-    teamUsers: (function () { try { return teamUsersStatus_(); } catch (e) { return []; } })()
+    teamUsers: (function () { try { return teamUsersStatus_(); } catch (e) { return []; } })(),
+    erp: (function () { try { return erpStatus_(); } catch (e) { return null; } })()
   };
 }
 
@@ -346,8 +352,8 @@ function saveSettings(values) {
     } else {
       v = v.replace(/\s+/g, ' ').trim().slice(0, 200);
     }
-    for (var i = 0; i < rows.length; i++) {
-      if (String(rows[i][0]).trim() === d[0]) { sh.getRange(i + 2, 2).setValue(v); break; }
+    for (var i = 0; i < rows.length; i++) {   // every row with that key (a key can appear twice)
+      if (String(rows[i][0]).trim() === d[0]) sh.getRange(i + 2, 2).setValue(v);
     }
   });
   SETTINGS_MEMO_ = null;
@@ -3936,4 +3942,317 @@ function getSavedProposal(id) {
     }
   }
   throw new Error('Proposal ' + id + ' was not found. It may have been deleted from the sheet.');
+}
+// ================= ERP API =================
+// Every saved proposal is sent to the ERP through its API: the app posts JSON to the address the ERP developer gives
+// (Settings → ERP API), with their key as "Authorization: Bearer <key>". New and changed proposals go every 10 minutes
+// (or with Send now); a proposal is sent again whenever it changes (status, email, dispatch…), so the ERP saves it by
+// proposal_id (insert or update). Proposals deleted in the app are sent in "deleted". The full contract for the ERP
+// developer is in ERP-API.md. The key is kept only in Script Properties (erp_api_key), never in the sheet.
+// Needs the scopes script.external_request (UrlFetchApp) and script.scriptapp (the timer) in appsscript.json.
+var ERP_SYNC_TAB = 'ERP Sync';                        // in the Proposals spreadsheet: what was last sent for each proposal
+var ERP_SYNC_HEAD = ['Proposal ID', 'Fingerprint', 'Sent', 'Note'];
+var ERP_EVERY_MINUTES = 10;
+var ERP_BATCH = 100;                                   // proposals per request
+var ERP_TABLE_DEFAULT = 'rate_calculator_proposals';  // only for the suggested table in ERP-API.md
+// [column, MySQL type, what it is]
+var ERP_COLS = [
+  ['proposal_id', 'VARCHAR(40) NOT NULL', 'Proposal reference, e.g. 2C-261130-142233 (revisions end in -R2, -R3…)'],
+  ['revision_of', 'VARCHAR(40) NULL', 'The proposal this one revises'],
+  ['superseded_by', 'VARCHAR(40) NULL', 'The newer revision that replaced this one'],
+  ['status', 'VARCHAR(20) NULL', 'Draft, Sent, Accepted, Declined, Expired or Revised'],
+  ['proposal_date', 'DATE NULL', 'Date on the proposal'],
+  ['valid_until', 'DATE NULL', 'Validity date'],
+  ['created_at', 'DATETIME NULL', 'When it was saved in the app'],
+  ['prepared_by', 'VARCHAR(200) NULL', 'Who prepared it (email; brokerage portal proposals say so)'],
+  ['brokerage', 'VARCHAR(200) NULL', 'Brokerage (the proposal is addressed to it)'],
+  ['broker_id', 'VARCHAR(40) NULL', 'Brokerage ID in the app'],
+  ['client', 'VARCHAR(200) NULL', 'Client (delivery point)'],
+  ['client_id', 'VARCHAR(40) NULL', 'Client ID in the app'],
+  ['address_id', 'VARCHAR(40) NULL', 'Delivery address ID in the app'],
+  ['origin', 'VARCHAR(200) NULL', 'Pick-up (Manila Port)'],
+  ['destination', 'VARCHAR(500) NULL', 'Delivery address'],
+  ['route_id', 'VARCHAR(20) NULL', 'Route from the 2C Truck Route Database'],
+  ['truck_type', 'VARCHAR(40) NULL', 'Trailer'],
+  ['distance_km', 'DECIMAL(10,2) NULL', 'One-way distance used (km)'],
+  ['distance_source', 'VARCHAR(40) NULL', 'Google Maps or Manual'],
+  ['tax_type', 'VARCHAR(20) NULL', 'VAT or Non-VAT'],
+  ['gross_rate', 'DECIMAL(14,2) NULL', 'Rate billed before VAT (PHP)'],
+  ['vat_amount', 'DECIMAL(14,2) NULL', 'VAT (PHP)'],
+  ['total_rate', 'DECIMAL(14,2) NULL', 'Rate including VAT (PHP)'],
+  ['fuel_cost', 'DECIMAL(14,2) NULL', 'Internal: fuel (PHP)'],
+  ['driver_cost', 'DECIMAL(14,2) NULL', 'Internal: driver (PHP)'],
+  ['toll_fee', 'DECIMAL(14,2) NULL', 'Internal: tolls (PHP)'],
+  ['other_expenses', 'DECIMAL(14,2) NULL', 'Internal: other expenses (PHP)'],
+  ['maintenance_cost', 'DECIMAL(14,2) NULL', 'Internal: maintenance (PHP)'],
+  ['total_expenses', 'DECIMAL(14,2) NULL', 'Internal: total trip cost incl. maintenance and yard in/out (PHP)'],
+  ['admin_cost', 'DECIMAL(14,2) NULL', 'Internal: admin (PHP)'],
+  ['net_income', 'DECIMAL(14,2) NULL', 'Internal: net income (PHP)'],
+  ['net_income_pct', 'DECIMAL(7,2) NULL', 'Internal: net income %'],
+  ['fuel_liters', 'DECIMAL(10,2) NULL', 'Internal: diesel, round trip (L)'],
+  ['fuel_price', 'DECIMAL(10,2) NULL', 'Diesel price used (PHP/L)'],
+  ['toll_route', 'VARCHAR(1000) NULL', 'Toll segments charged (Class 3)'],
+  ['emailed', 'TEXT NULL', 'When and to whom it was emailed'],
+  ['pdf_client_url', 'VARCHAR(500) NULL', 'Client proposal PDF (Google Drive)'],
+  ['pdf_internal_url', 'VARCHAR(500) NULL', 'Internal cost sheet PDF (Google Drive)'],
+  ['dispatch_status', 'VARCHAR(20) NULL', 'Dispatch: Scheduled, En route, Delivered or Cancelled'],
+  ['driver_name', 'VARCHAR(120) NULL', 'Dispatch: driver'],
+  ['truck_plate', 'VARCHAR(30) NULL', 'Dispatch: truck plate'],
+  ['trailer_plate', 'VARCHAR(30) NULL', 'Dispatch: trailer plate'],
+  ['container_no', 'VARCHAR(60) NULL', 'Dispatch: container number'],
+  ['pickup_at', 'DATETIME NULL', 'Dispatch: pick-up date and time'],
+  ['delivery_at', 'DATETIME NULL', 'Dispatch: delivery date and time'],
+  ['deleted_at', 'DATETIME NULL', 'Set when the proposal was deleted in the app']
+];
+
+function erpConfig_() {
+  var s = settings_();
+  var c = { url: String(s.erp_api_url || '').trim(),
+            key: PropertiesService.getScriptProperties().getProperty('erp_api_key') || '' };
+  c.ready = !!(c.url && c.key);
+  return c;
+}
+function erpCheckUrl_(c) {
+  if (!c.url) throw new Error('Enter the ERP API address in Settings → ERP API and save.');
+  if (!/^https:\/\/[^\s\/?#]+\.[^\s]+$/i.test(c.url)) throw new Error('The ERP API address must start with https:// (an encrypted connection, so the key and the rates are not sent in the clear).');
+  if (!c.key) throw new Error('Enter the ERP API key in Settings → ERP API and press Save key.');
+}
+// Posts one request; any 2xx answer is accepted (a JSON answer with "ok": false is not)
+function erpPost_(c, body) {
+  var res;
+  try {
+    res = UrlFetchApp.fetch(c.url, {
+      method: 'post', contentType: 'application/json', payload: JSON.stringify(body), muteHttpExceptions: true,
+      headers: { Authorization: 'Bearer ' + c.key, 'X-Source': '2c-rate-calculator', 'X-Request-Id': Utilities.getUuid() }
+    });
+  } catch (e) {
+    var m = String(e.message || e);
+    if (/permission|authorization|external_request/i.test(m)) throw new Error('The app is not allowed to call outside addresses yet. Add the scopes to appsscript.json and run authorizeErp once from the Apps Script editor.');
+    throw new Error("Couldn't reach the ERP API at " + c.url + ' (' + m + ').');
+  }
+  var code = res.getResponseCode(), text = String(res.getContentText() || '');
+  var json = null;
+  try { json = JSON.parse(text); } catch (e) { json = null; }
+  if (code < 200 || code > 299) {
+    var why = code === 401 || code === 403 ? ' The API key was refused: check it with the ERP developer.' : code === 404 ? ' Check the API address.' : '';
+    throw new Error('The ERP API answered ' + code + '.' + why + (text ? ' ' + text.replace(/\s+/g, ' ').slice(0, 300) : ''));
+  }
+  if (json && json.ok === false) throw new Error('The ERP API refused the data: ' + String(json.error || json.message || text).slice(0, 300));
+  return { code: code, json: json, text: text.slice(0, 300) };
+}
+function erpEnvelope_(proposals, deleted, test) {
+  return { source: '2c-rate-calculator', app_version: APP_VERSION, test: !!test,
+           sent_at: Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Manila', "yyyy-MM-dd'T'HH:mm:ssXXX"),
+           proposals: proposals, deleted: deleted };
+}
+function erpObject_(values) {
+  var o = {};
+  ERP_COLS.forEach(function (c, i) { if (c[0] !== 'deleted_at') o[c[0]] = values[i]; });
+  return o;
+}
+// One Proposals sheet row → the values for ERP_COLS, in order
+function erpValues_(row, tz) {
+  var col = function (c) { return row.length >= c ? row[c - 1] : ''; };
+  var num = function (x) {
+    if (x === '' || x === null || x === undefined) return null;
+    var n = Number(String(x).replace(/[^0-9.\-]/g, ''));
+    return isFinite(n) && String(x).trim() !== '' ? Math.round(n * 100) / 100 : null;
+  };
+  var txt = function (x, n) { x = String(x === null || x === undefined ? '' : x).trim(); return x ? x.slice(0, n) : null; };
+  var day = function (x) {
+    if (x instanceof Date) return isNaN(x.getTime()) ? null : Utilities.formatDate(x, tz, 'yyyy-MM-dd');
+    var m = String(x || '').match(/^(\d{4}-\d{2}-\d{2})/);
+    return m ? m[1] : null;
+  };
+  var when = function (x) {
+    if (x instanceof Date) return isNaN(x.getTime()) ? null : Utilities.formatDate(x, tz, 'yyyy-MM-dd HH:mm:ss');
+    var m = String(x || '').match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(:\d{2})?/);
+    return m ? m[1] + ' ' + m[2] + (m[3] || ':00') : null;
+  };
+  var rec = {}, disp = {};
+  try { rec = JSON.parse(String(col(COL_RECORD_JSON) || '{}')) || {}; } catch (e) { rec = {}; }
+  try { disp = JSON.parse(String(col(COL_DISPATCH) || '{}')) || {}; } catch (e) { disp = {}; }
+  var validUntil = day(col(COL_VALID_UNTIL));
+  var v = {
+    proposal_id: txt(col(COL_PROPOSAL_ID), 40), revision_of: txt(col(COL_REVISION_OF), 40), superseded_by: txt(col(COL_SUPERSEDED_BY), 40),
+    status: effectiveStatus_(String(col(COL_STATUS) || ''), validUntil || '', String(col(COL_SUPERSEDED_BY) || '')),
+    proposal_date: day(col(2)), valid_until: validUntil, created_at: when(col(1)),
+    prepared_by: txt(col(COL_PREPARED_BY), 200), brokerage: txt(col(3), 200), broker_id: txt(col(42), 40),
+    client: txt(col(COL_CLIENT), 200), client_id: txt(col(43), 40), address_id: txt(col(44), 40),
+    origin: txt(col(4), 200), destination: txt(col(5), 500), route_id: txt(rec.routeId, 20), truck_type: txt(col(6), 40),
+    distance_km: num(col(7)), distance_source: txt(col(22), 40), tax_type: txt(col(20), 20),
+    gross_rate: num(col(17)), vat_amount: num(col(18)), total_rate: num(col(19)),
+    fuel_cost: num(col(8)), driver_cost: num(col(9)), toll_fee: num(col(11)), other_expenses: num(col(12)),
+    maintenance_cost: num(col(15)), total_expenses: num(col(13)), admin_cost: num(col(14)), net_income: num(col(16)),
+    net_income_pct: num(col(27)), fuel_liters: num(col(23)), fuel_price: num(col(24)),
+    toll_route: txt(col(40), 1000), emailed: txt(col(COL_EMAILED), 20000),
+    pdf_client_url: txt(col(COL_PDF_CLIENT), 500), pdf_internal_url: txt(col(COL_PDF_INTERNAL), 500),
+    dispatch_status: txt(disp.status, 20), driver_name: txt(disp.driver, 120), truck_plate: txt(disp.truckPlate, 30),
+    trailer_plate: txt(disp.trailerPlate, 30), container_no: txt(disp.container, 60),
+    pickup_at: when(disp.pickup), delivery_at: when(disp.delivery), deleted_at: null
+  };
+  return ERP_COLS.map(function (c) { return v[c[0]] === undefined ? null : v[c[0]]; });
+}
+function erpFingerprint_(values) {
+  return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(values), Utilities.Charset.UTF_8));
+}
+function erpSyncSheet_() {
+  var ss = openShared_(SHEET_ID, 'proposals');
+  var sh = ss.getSheetByName(ERP_SYNC_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(ERP_SYNC_TAB);
+    sh.getRange(1, 1, 1, ERP_SYNC_HEAD.length).setValues([ERP_SYNC_HEAD]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function erpSyncSheet_() {
+  var ss = openShared_(SHEET_ID, 'proposals');
+  var sh = ss.getSheetByName(ERP_SYNC_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(ERP_SYNC_TAB);
+    sh.getRange(1, 1, 1, ERP_SYNC_HEAD.length).setValues([ERP_SYNC_HEAD]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+// Every saved proposal: { id: { values, fp } } in sheet order
+function erpCurrent_() {
+  var tz = Session.getScriptTimeZone() || 'Asia/Manila';
+  var sheet = getProposalSheet_();
+  var last = sheet.getLastRow();
+  var rows = last >= 1 ? sheet.getRange(1, 1, last, Math.min(COL_LAST, sheet.getLastColumn())).getValues() : [];
+  var current = {}, order = [];
+  rows.forEach(function (r) {
+    var id = String(r[COL_PROPOSAL_ID - 1] || '').trim();
+    if (!ID_RE.test(id) || current[id]) return;
+    var vals = erpValues_(r, tz);
+    current[id] = { values: vals, fp: erpFingerprint_(vals) };
+    order.push(id);
+  });
+  return { map: current, order: order };
+}
+
+// Sends new and changed proposals (all of them with force) and the deleted ones. Returns what it did.
+function erpSync_(force) {
+  var c = erpConfig_();
+  erpCheckUrl_(c);
+  var cur = erpCurrent_(), current = cur.map;
+  var syncSh = erpSyncSheet_();
+  var prev = {};
+  if (syncSh.getLastRow() >= 2) syncSh.getRange(2, 1, syncSh.getLastRow() - 1, 4).getValues().forEach(function (r) {
+    if (r[0]) prev[String(r[0])] = { fp: String(r[1] || ''), sent: r[2], note: String(r[3] || '') };
+  });
+  var changed = cur.order.filter(function (id) { return force || !prev[id] || prev[id].fp !== current[id].fp; });
+  var gone = Object.keys(prev).filter(function (id) { return !current[id] && prev[id].note !== 'Deleted in the app'; });
+  var tz = Session.getScriptTimeZone() || 'Asia/Manila';
+  var now = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
+  var sent = 0, deleted = 0, error = null;
+  var save = function () {
+    var out = Object.keys(prev).sort().map(function (id) { return [id, prev[id].fp, prev[id].sent, prev[id].note]; });
+    if (syncSh.getLastRow() >= 2) syncSh.getRange(2, 1, syncSh.getLastRow() - 1, 4).clearContent();
+    if (out.length) syncSh.getRange(2, 1, out.length, 4).setValues(out);
+  };
+  try {
+    for (var i = 0; i < changed.length || (i === 0 && gone.length); i += ERP_BATCH) {
+      var ids = changed.slice(i, i + ERP_BATCH);
+      var lastBatch = i + ERP_BATCH >= changed.length;
+      var del = lastBatch ? gone.map(function (id) { return { proposal_id: id, deleted_at: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm:ss') }; }) : [];
+      erpPost_(c, erpEnvelope_(ids.map(function (id) { return erpObject_(current[id].values); }), del, false));
+      ids.forEach(function (id) { prev[id] = { fp: current[id].fp, sent: now, note: '' }; });
+      sent += ids.length;
+      if (lastBatch) { gone.forEach(function (id) { prev[id].sent = now; prev[id].note = 'Deleted in the app'; }); deleted = gone.length; }
+    }
+  } catch (e) { error = e; }
+  if (sent || deleted) save();   // what went through is not sent again
+  if (error) throw error;
+  return { sent: sent, deleted: deleted, total: cur.order.length, at: now };
+}
+function erpRecord_(result, error) {
+  var r = { at: Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Manila', 'yyyy-MM-dd HH:mm'),
+            ok: !error, sent: result ? result.sent : 0, deleted: result ? result.deleted : 0, total: result ? result.total : 0,
+            error: error ? String(error.message || error).slice(0, 600) : '' };
+  try { PropertiesService.getScriptProperties().setProperty('erp_last', JSON.stringify(r)); } catch (e) { /* fine */ }
+  return r;
+}
+// One send at a time (best effort; the proposals lock is not held while the ERP answers)
+function erpRunOnce_(force) {
+  var cache = CacheService.getScriptCache();
+  if (cache.get('erp_running')) throw new Error('A send to the ERP is already running. Try again in a minute.');
+  cache.put('erp_running', '1', 300);
+  try { return erpRecord_(erpSync_(force), null); }
+  catch (e) { erpRecord_(null, e); throw e; }
+  finally { cache.remove('erp_running'); }
+}
+// The 10-minute timer (installed with Settings → ERP API → Turn on automatic sending)
+function erpSyncTimer() {
+  if (!erpConfig_().ready || PropertiesService.getScriptProperties().getProperty('erp_auto') !== '1') return;
+  try { erpRunOnce_(false); } catch (e) { console.error('ERP send: ' + e.message); }
+}
+function erpStatus_() {
+  var props = PropertiesService.getScriptProperties();
+  var last = null;
+  try { last = JSON.parse(props.getProperty('erp_last') || 'null'); } catch (e) { last = null; }
+  var c = erpConfig_();
+  return { keySet: !!c.key, ready: c.ready, auto: props.getProperty('erp_auto') === '1', every: ERP_EVERY_MINUTES, last: last };
+}
+
+// ----- Called from Settings → ERP API (team only) -----
+function erpSetKey(key) {
+  teamOnly_();
+  key = String(key || '').trim();
+  if (key.length > 500) throw new Error('That key is too long.');
+  if (/\s/.test(key)) throw new Error('The key has spaces in it: paste only the key.');
+  var props = PropertiesService.getScriptProperties();
+  if (key) props.setProperty('erp_api_key', key); else props.deleteProperty('erp_api_key');
+  return erpStatus_();
+}
+// A test request ("test": true, no proposals): the ERP checks the key and answers 2xx without saving anything
+function erpTest() {
+  teamOnly_();
+  var c = erpConfig_();
+  erpCheckUrl_(c);
+  var r = erpPost_(c, erpEnvelope_([], [], true));
+  return { code: r.code, answer: r.text, status: erpStatus_() };
+}
+function erpSendNow(all) {
+  teamOnly_();
+  var r = erpRunOnce_(!!all);
+  return { result: r, status: erpStatus_() };
+}
+function erpSetAuto(on) {
+  teamOnly_();
+  var props = PropertiesService.getScriptProperties();
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'erpSyncTimer') ScriptApp.deleteTrigger(t); });
+  if (on) {
+    if (!erpConfig_().ready) throw new Error('Enter the ERP API address and key, and test the connection first.');
+    ScriptApp.newTrigger('erpSyncTimer').timeBased().everyMinutes(ERP_EVERY_MINUTES).create();
+    props.setProperty('erp_auto', '1');
+  } else props.deleteProperty('erp_auto');
+  return erpStatus_();
+}
+// A real request body with the latest saved proposal, for the ERP developer (nothing is sent)
+function erpSample() {
+  teamOnly_();
+  var cur = erpCurrent_();
+  var id = cur.order[cur.order.length - 1];
+  return JSON.stringify(erpEnvelope_(id ? [erpObject_(cur.map[id].values)] : [], [], false), null, 2);
+}
+function erpCreateSql_(table) {
+  return 'CREATE TABLE IF NOT EXISTS `' + (table || ERP_TABLE_DEFAULT) + '` (\n'
+    + ERP_COLS.map(function (c) { return '  `' + c[0] + '` ' + c[1] + " COMMENT '" + c[2].replace(/'/g, "''") + "'"; }).join(',\n')
+    + ",\n  `synced_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Last sent by the 2C Calculator',"
+    + '\n  PRIMARY KEY (`proposal_id`),\n  KEY `idx_created_at` (`created_at`),\n  KEY `idx_status` (`status`),\n  KEY `idx_broker_id` (`broker_id`)'
+    + "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Rate proposals from the 2C Calculator (Google Apps Script)';";
+}
+
+// RUN THIS ONCE from the Apps Script editor (select authorizeErp, then Run) after adding the two scopes to
+// appsscript.json, and allow access. It grants the permissions to call the ERP API and to run the timer.
+function authorizeErp() {
+  Logger.log('Timers OK (' + ScriptApp.getProjectTriggers().length + ' installed).');
+  var c = erpConfig_();
+  if (!c.ready) { Logger.log('Permissions OK. Now fill in Settings → ERP API in the app and press Test connection.'); return; }
+  var r = erpPost_(c, erpEnvelope_([], [], true));
+  Logger.log('ERP API answered ' + r.code + ' ' + r.text);
 }

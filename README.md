@@ -128,6 +128,24 @@ proposal only (no internal cost sheet, settings, saved proposals or other broker
    delivery addresses. The proposal uses the portal admin % and target net income % from Settings. Everything else the
    script offers (`teamOnly_()`) refuses calls from the portal.
 
+## ERP API
+
+Saved proposals are sent to 2C's ERP through its API: the app posts JSON to the address in **Settings → ERP API**, with the
+ERP developer's key as `Authorization: Bearer <key>` (the key is kept in Script Properties as `erp_api_key`, never in the
+sheet). New and changed proposals go every 10 minutes once **Turn on automatic sending** is pressed (a time trigger on
+`erpSyncTimer`), or with **Send now**; deleted proposals are reported. What was last sent for each proposal is in the
+**ERP Sync** tab of the Proposals spreadsheet, so a failed request is simply sent again on the next run.
+`ERP-API.md` is the guide for the ERP developer: the request, every field, the expected answer, a sample and a suggested
+MySQL table.
+
+One-time setup: add these two scopes to `oauthScopes` in the project's `appsscript.json` (keep the rest of the file as it is),
+then run `authorizeErp` once from the Apps Script editor and allow access:
+
+```
+"https://www.googleapis.com/auth/script.external_request",
+"https://www.googleapis.com/auth/script.scriptapp"
+```
+
 ## Metro Manila truck rules
 
 `Code.gs` → *METRO MANILA TRUCK RULES*. Every Google route is checked against the MMDA truck ban:

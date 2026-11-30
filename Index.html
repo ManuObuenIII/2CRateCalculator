@@ -1373,6 +1373,13 @@
     /* ---------- Terms on the client proposal ---------- */
     .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0 14px; }
     .settings-grid .full { grid-column: 1 / -1; }
+    /* ERP database (MySQL) controls under its settings */
+    .erp-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 4px 0 10px; }
+    .erp-actions button { min-height: 40px; padding: 10px 12px; font-size: 13px; }
+    .erp-state { font-size: 12.5px; line-height: 1.5; color: var(--ink-soft); margin: 0 0 8px; }
+    .erp-state b.ok { color: #0F7B55; } .erp-state b.bad { color: var(--red); }
+    .erp-sql summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--red); margin: 4px 0; }
+    .erp-sql pre { max-height: 260px; overflow: auto; font-size: 11px; line-height: 1.45; background: #F7F1F0; border-radius: 10px; padding: 10px 12px; white-space: pre; }
     .terms-list { margin: 6px 0 0; padding-left: 20px; font-size: 12.5px; line-height: 1.55; color: var(--ink-soft); }
     .terms-list li { margin-bottom: 3px; }
 
@@ -5699,7 +5706,8 @@
       ['Trip cost (internal)', ['maint_fixed', 'maint_per_km', 'yard_km', 'yard_km_per_liter', 'yard_toll']],
       ['Proposals', ['validity_days', 'terms']],
       ['Google Drive (optional)', ['proposal_folder_id', 'agreements_folder_id']],
-      ['Team', ['team_emails', 'team_app_url']]
+      ['Team', ['team_emails', 'team_app_url']],
+      ['ERP API', ['erp_api_url']]
     ];
     function renderSettings(data) {
       var by = {};
@@ -5709,24 +5717,14 @@
           var it = by[k];
           if (!it) return '';
           var id = 'st_' + k;
-          var wide = it.type === 'textarea' || /folder_id$/.test(k);
+          var wide = it.type === 'textarea' || /folder_id$|_url$/.test(k);
           var field = it.type === 'textarea'
             ? '<textarea id="' + id + '" rows="7">' + esc(it.value) + '</textarea>'
             : '<input type="' + (it.type === 'number' ? 'number' : 'text') + '" id="' + id + '" value="' + esc(it.value) + '"' + (it.type === 'number' ? ' step="any" min="0"' : '') + '>';
           return '<div class="form-group' + (wide ? ' full' : '') + '"><label for="' + id + '">' + esc(it.label) + '</label>' + field
             + (it.notes ? '<div class="hint">' + esc(it.notes) + '</div>' : '') + '</div>';
-        }).join('') + '</div>';
+        }).join('') + '</div>' + (/^ERP/.test(g[0]) ? erpControlsHtml(data.erp) : '') + (g[0] === 'Team' ? teamSignInsHtml(data) : '');
       }).join('');
-      // Team sign-ins (for the shared link): who has one, and a reset for each
-      if (data.teamUsers && data.teamUsers.length) {
-        h += '<div class="form-sub">Team sign-ins</div><div class="hint" style="margin-bottom:8px">On the shared app link, team members sign in with their email and a password. '
-          + '"Share with team" emails a temporary password to anyone on the list who has none yet.</div>'
-          + data.teamUsers.map(function (u) {
-            return '<div class="bc-item"><div class="bc-main"><span class="bc-name">' + esc(u.email) + '</span><span class="bc-sub">' + esc(u.status) + '</span></div>'
-              + '<div class="bc-actions"><button type="button" class="link-btn" onclick="resetTeamSignIn(\'' + esc(u.email) + '\')">'
-              + (/^No sign-in/.test(u.status) ? 'Send sign-in' : 'Reset password') + '</button></div></div>';
-          }).join('');
-      }
       document.getElementById('settingsForm').innerHTML = h;
       var status = document.getElementById('settingsStatus');
       status.className = 'matrix-status';
@@ -5736,6 +5734,130 @@
       var link = document.getElementById('settingsLink');
       link.href = data.url || '#';
       link.hidden = !data.url;
+    }
+    // Team sign-ins (for the shared link): who has one, and a reset for each
+    function teamSignInsHtml(data) {
+      var h = '';
+      if (data.teamUsers && data.teamUsers.length) {
+        h += '<div class="form-sub">Team sign-ins</div><div class="hint" style="margin-bottom:8px">On the shared app link, team members sign in with their email and a password. '
+          + '"Share with team" emails a temporary password to anyone on the list who has none yet.</div>'
+          + data.teamUsers.map(function (u) {
+            return '<div class="bc-item"><div class="bc-main"><span class="bc-name">' + esc(u.email) + '</span><span class="bc-sub">' + esc(u.status) + '</span></div>'
+              + '<div class="bc-actions"><button type="button" class="link-btn" onclick="resetTeamSignIn(\'' + esc(u.email) + '\')">'
+              + (/^No sign-in/.test(u.status) ? 'Send sign-in' : 'Reset password') + '</button></div></div>';
+          }).join('');
+      }
+      return h;
+    }
+
+    // ---------- ERP API: saved proposals sent to the ERP every 10 minutes ----------
+    function erpControlsHtml(erp) {
+      if (!erp) return '<div class="hint">The ERP connection is not available on this version of the server.</div>';
+      return '<div class="settings-grid"><div class="form-group full"><label for="erpKey">ERP API key</label>'
+        + '<input type="password" id="erpKey" maxlength="500" autocomplete="off" placeholder="' + (erp.keySet ? 'Saved (paste a new one to change it)' : 'Not set yet') + '">'
+        + '<div class="hint">From the ERP developer. Sent as "Authorization: Bearer …" with every request. Kept in the app\'s private script properties, not in the Settings sheet, and never shown again.</div></div></div>'
+        + '<div class="erp-actions">'
+        + '<button type="button" class="btn-glass" id="erpKeyBtn" onclick="erpSaveKey()">Save key</button>'
+        + '<button type="button" class="btn-glass" id="erpTestBtn" onclick="erpTestConn()">Test connection</button>'
+        + '<button type="button" class="btn-glass" id="erpSendBtn" onclick="erpSend(false)">Send now</button>'
+        + '<button type="button" class="btn-glass accent" id="erpAutoBtn" onclick="erpAuto(' + (erp.auto ? 'false' : 'true') + ')">'
+        + (erp.auto ? 'Turn off automatic sending' : 'Turn on automatic sending') + '</button></div>'
+        + '<div class="erp-state" id="erpState">' + erpStateHtml(erp) + '</div>'
+        + '<details class="erp-sql" ontoggle="if (this.open) erpLoadSample()"><summary>Sample data for the ERP developer</summary>'
+        + '<div class="hint">What the app posts, filled with your latest saved proposal. Send it to the ERP developer with the API guide (ERP-API.md).</div>'
+        + '<pre id="erpSample">Loading…</pre>'
+        + '<button type="button" class="link-btn" onclick="copyText(document.getElementById(\'erpSample\').innerText, \'Sample copied.\')">Copy sample</button></details>';
+    }
+    function erpStateHtml(erp) {
+      var h = 'Automatic sending: <b class="' + (erp.auto ? 'ok' : '') + '">' + (erp.auto ? 'on, every ' + erp.every + ' minutes' : 'off') + '</b>. '
+        + 'New and changed proposals are posted each time; deleted ones are reported too.';
+      var l = erp.last;
+      if (l) h += '<br>Last send ' + esc(l.at) + ': ' + (l.ok
+        ? '<b class="ok">OK</b>, ' + l.sent + ' sent' + (l.deleted ? ', ' + l.deleted + ' reported deleted' : '') + ' (' + l.total + ' proposals in the app).'
+          + (l.total ? ' <button type="button" class="link-btn" onclick="erpSend(true)">Send all again</button>' : '')
+        : '<b class="bad">failed</b>: ' + esc(l.error));
+      return h;
+    }
+    function erpRefresh(erp) {
+      if (!erp) return;
+      if (SETTINGS) SETTINGS.erp = erp;
+      var st = document.getElementById('erpState');
+      if (st) st.innerHTML = erpStateHtml(erp);
+      var a = document.getElementById('erpAutoBtn');
+      if (a) { a.innerText = erp.auto ? 'Turn off automatic sending' : 'Turn on automatic sending'; a.setAttribute('onclick', 'erpAuto(' + (erp.auto ? 'false' : 'true') + ')'); }
+      var k = document.getElementById('erpKey');
+      if (k) { k.value = ''; k.placeholder = erp.keySet ? 'Saved (paste a new one to change it)' : 'Not set yet'; }
+    }
+    function erpSaveKey() {
+      var k = document.getElementById('erpKey'), btn = document.getElementById('erpKeyBtn');
+      if (!k.value && !confirm('Clear the saved ERP API key? Sending to the ERP stops until a new one is saved.')) return;
+      busy(btn, 'Saving…');
+      gsr().withSuccessHandler(function (erp) { erpRefresh(erp); doneBtn(btn, 'Saved'); setTimeout(function () { idle(btn, 'Save key'); }, 2000); })
+        .withFailureHandler(function (e) { toastError("Couldn't save the key: " + e.message); idle(btn, 'Save key'); })
+        .erpSetKey(k.value);
+    }
+    function erpTestConn() {
+      var btn = document.getElementById('erpTestBtn'), key = document.getElementById('erpKey').value;
+      var urlEl = document.getElementById('st_erp_api_url');
+      busy(btn, 'Testing…');
+      var fail = function (e) { idle(btn, 'Test connection'); alert("The ERP API didn't accept the test.\n\n" + e.message); };
+      var test = function () {
+        gsr().withSuccessHandler(function (r) {
+          erpRefresh(r.status);
+          doneBtn(btn, 'Connected');
+          setTimeout(function () { idle(btn, 'Test connection'); }, 2500);
+          toast('The ERP API answered ' + r.code + (r.answer ? ': ' + r.answer.slice(0, 120) : '') + '. Connection OK.', 'ok');
+        }).withFailureHandler(fail).erpTest();
+      };
+      // save the address (and a pasted key) first, so the test uses what is on screen
+      gsr().withSuccessHandler(function (data) {
+        SETTINGS = data;
+        if (!key) return test();
+        gsr().withSuccessHandler(function (erp) { erpRefresh(erp); test(); }).withFailureHandler(fail).erpSetKey(key);
+      }).withFailureHandler(fail).saveSettings({ erp_api_url: urlEl ? urlEl.value : '' });
+    }
+    function erpLoadSample() {
+      var pre = document.getElementById('erpSample');
+      gsr().withSuccessHandler(function (txt) { pre.innerText = txt; })
+        .withFailureHandler(function (e) { pre.innerText = "Couldn't build the sample: " + e.message; }).erpSample();
+    }
+    function erpSend(all) {
+      if (all && !confirm('Send every saved proposal to the ERP again (not only new and changed ones)?')) return;
+      var btn = document.getElementById('erpSendBtn');
+      busy(btn, 'Sending…');
+      gsr().withSuccessHandler(function (r) {
+        erpRefresh(r.status);
+        doneBtn(btn, 'Sent');
+        setTimeout(function () { idle(btn, 'Send now'); }, 2500);
+        toast(r.result.sent || r.result.deleted ? r.result.sent + ' proposal(s) sent to the ERP' + (r.result.deleted ? ', ' + r.result.deleted + ' reported deleted' : '') + '.' : 'Nothing new to send: the ERP is up to date.', 'ok');
+      }).withFailureHandler(function (e) {
+        idle(btn, 'Send now');
+        gsr().withSuccessHandler(function (d) { SETTINGS = d; erpRefresh(d.erp); }).getSettings();
+        alert("Couldn't send to the ERP.\n\n" + e.message);
+      }).erpSendNow(!!all);
+    }
+    function erpAuto(on) {
+      var btn = document.getElementById('erpAutoBtn');
+      busy(btn, on ? 'Turning on…' : 'Turning off…');
+      gsr().withSuccessHandler(function (erp) {
+        idle(btn, '');
+        erpRefresh(erp);
+        toast(on ? 'Saved proposals now go to the ERP every ' + erp.every + ' minutes.' : 'Automatic sending to the ERP is off.', 'ok');
+      }).withFailureHandler(function (e) {
+        idle(btn, on ? 'Turn on automatic sending' : 'Turn off automatic sending');
+        alert(e.message);
+      }).erpSetAuto(!!on);
+    }
+    function copyText(text, done) {
+      var ok = function () { toast(done || 'Copied.', 'ok'); };
+      var old = function () {
+        var t = document.createElement('textarea'); t.value = text; t.style.position = 'fixed'; t.style.opacity = '0';
+        document.body.appendChild(t); t.select();
+        try { document.execCommand('copy'); ok(); } catch (e) { toastError('Select the text and copy it.'); }
+        t.remove();
+      };
+      try { if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(ok, old); return; } } catch (e) { /* fall back */ }
+      old();
     }
     function saveSettingsForm() {
       if (!SETTINGS) return;
