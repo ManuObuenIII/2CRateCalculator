@@ -92,7 +92,18 @@ who is using an Execute-as-me app, so:
   and client emails go out from the owner's account with replies to the team member.
 - Everyone else gets the brokerage sign-in.
 
+## App version and "What's new"
+
+`APP_VERSION` and `RELEASE_NOTES` at the top of `Code.gs`. Raise the version with every release and add notes for the
+team and for brokerages: each account sees only its own notes (footer → What's new). Open pages check the version every
+10 minutes and when they come back into view, and offer **Update now** when a newer version is deployed.
+
 ## Brokerage portal
+
+Brokerages add their own clients and delivery addresses, save the proposals they price (the server prices them again
+from the same inputs and stores the full record), see only their own proposals under **Your proposals**, and make a
+**New version** of one: the next save becomes `-R2`, `-R3`, … and marks the old one as replaced. They only ever get the
+client-facing details; the team sees these proposals in Proposals, prepared by "… (brokerage portal)".
 
 A second deployment of the same code lets a brokerage price trips for its own clients and download the client
 proposal only (no internal cost sheet, settings, saved proposals or other brokerages):

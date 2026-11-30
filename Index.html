@@ -936,7 +936,7 @@
     .masthead p { max-width: 60ch; }
     /* Brokerage portal: only the calculator and the client proposal */
     body.portal .app-tabs, body.portal #viewToggle, body.portal .proposal-type-label, body.portal #viewHint,
-    body.portal #saveBtn, body.portal #emailBtn, body.portal #saveHint, body.portal #marginsRow, body.portal #revisionNote,
+    body.portal #emailBtn, body.portal #saveHint, body.portal #marginsRow,
     body.portal #routeFieldset, body.portal #costsFieldset, body.portal #bcAdminLink, body.portal .encl-box .check.off { display: none !important; }
     body.portal .encl-box:not(:has(.check:not(.off))) { display: none !important; }
     body.portal .masthead > div:not(.brand-plate) { display: block; }
@@ -951,6 +951,29 @@
       background: var(--red-tint); color: var(--ink); border: 1px solid rgba(217, 49, 38, 0.18); }
     .portal-chip b { color: var(--red); }
     .portal-only { display: inline-block; margin-top: 8px; font-size: 12.5px; }
+    /* Brokerage portal: the brokerage's own saved proposals and their versions */
+    .portal-proposals { margin-top: 18px; }
+    .pp-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+    .pp-head h3 { margin: 0; font-family: var(--serif); font-weight: 400; font-size: 22px; color: var(--ink); }
+    .pp-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; align-items: center; padding: 12px 2px; border-top: 1px solid var(--hairline-soft, rgba(23,25,29,.08)); }
+    .pp-item:first-child { border-top: 0; }
+    .pp-id { font-weight: 700; color: var(--ink); font-size: 13.5px; }
+    .pp-ver { margin-left: 6px; padding: 1px 8px; font-size: 11px; font-weight: 700; color: var(--ink-soft); background: rgba(23,25,29,.06); border-radius: 999px; }
+    .pp-sub { display: block; margin-top: 2px; font-size: 12.5px; color: var(--ink-soft); overflow-wrap: anywhere; }
+    .pp-amt { font-weight: 700; color: var(--red); white-space: nowrap; text-align: right; }
+    .pp-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+    .pp-actions button, .pp-actions a { width: auto; min-height: 32px; padding: 5px 12px; font-size: 12.5px; }
+    .pp-empty { padding: 14px 2px; font-size: 13px; color: var(--mist); }
+    /* Version line, "What's new" and the update notice */
+    .app-foot { margin: 26px 0 8px; text-align: center; font-size: 12px; color: var(--mist); }
+    .app-foot a { color: var(--mist); }
+    .update-bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 12px;
+      max-width: calc(100% - 32px); padding: 10px 14px; font-size: 13px; color: #FFFFFF; background: #17191D; border-radius: 14px; box-shadow: 0 8px 28px rgba(0,0,0,.25); }
+    .update-bar a, .update-bar button { color: #FFFFFF; font-weight: 700; white-space: nowrap; }
+    .update-bar button { width: auto; min-height: 0; padding: 0 2px; border: 0; background: none; box-shadow: none; font-size: 16px; line-height: 1; cursor: pointer; }
+    .wn-ver { margin: 14px 0 4px; font-weight: 700; color: var(--ink); }
+    .wn-ver small { font-weight: 500; color: var(--mist); }
+    #wnBody ul { margin: 0; padding-left: 20px; font-size: 13.5px; line-height: 1.5; color: var(--ink-soft); }
     #portalFormHost .bc-form { margin: 0; box-shadow: none; background: transparent; padding: 0; }
     .portal-chip button { border: 0; background: none; padding: 0; color: var(--mist); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; width: auto; min-height: 0; box-shadow: none; }
     #portalLogin .modal-bg { cursor: default; }
@@ -1591,6 +1614,14 @@
           <div class="hint" id="saveHint" style="display: none;">Saving stores the proposal and puts both PDFs (client proposal and internal cost sheet) in the 2C Trailer Proposals folder in Google Drive.</div>
         </div>
       </div>
+      <div class="glass card portal-proposals" id="portalProposals" hidden>
+        <div class="pp-head">
+          <h3>Your proposals</h3>
+          <button type="button" class="btn-glass refresh-btn" onclick="portalLoadProposals()">Refresh</button>
+        </div>
+        <div class="hint">Proposals you saved, newest first. "New version" fills in the calculator from that proposal; when you save, it gets the next version number and replaces the old one.</div>
+        <div id="ppList"></div>
+      </div>
     </section>
 
     <section id="panelSaved" hidden>
@@ -1767,6 +1798,18 @@
         <a id="matrixLink" class="toll-lookup matrix-link" href="#" target="_blank" hidden>Open the matrix spreadsheet</a>
       </div>
     </section>
+    <footer class="app-foot"><span id="appVersionLabel"></span> · <a href="#" onclick="openWhatsNew(); return false;">What's new</a></footer>
+  </div>
+  <div class="update-bar" id="updateBar" hidden></div>
+
+  <!-- What's new (notes for this kind of account only) -->
+  <div class="modal" id="whatsNewModal" hidden role="dialog" aria-modal="true" aria-labelledby="wnTitle">
+    <div class="modal-bg" onclick="closeWhatsNew()"></div>
+    <div class="modal-panel glass">
+      <h3 id="wnTitle">What's new</h3>
+      <div id="wnBody"></div>
+      <div class="form-actions"><button type="button" class="btn-red" onclick="closeWhatsNew()">Close</button></div>
+    </div>
   </div>
 
   <!-- Download saved proposals as a CSV: one brokerage, then tick its clients and delivery addresses -->
@@ -1922,6 +1965,7 @@
     // Two proposal viewers: the calculator's result, and a saved proposal opened from the Proposals tab
     // Brokerage portal (the second deployment, run as the owner): set by the server when the page is built
     var PORTAL = <?!= brokerMode ? 'true' : 'false' ?>;
+    var APP_VERSION = '<?!= appVersion ?>';   // the version this page was served with (Code.gs APP_VERSION)
     var PORTAL_CODE = '';   // the session token from portalSignIn (kept on this device until it expires or Sign out)
     var PORTAL_EMAIL = '';
     // 2C team member signed in on the shared (run-as-owner) link: the full team app, every call through teamCall()
@@ -1940,17 +1984,24 @@
         if (k === 'withSuccessHandler' || k === 'withUserObject') return function (f) { return teamRunner(r[k](f)); };
         if (k === 'withFailureHandler') return function (f) {
           return teamRunner(r.withFailureHandler(function (err, uo) {
-            if (/team session has ended/i.test(err && err.message || '')) { teamSignedOut(); return; }
+            if (/team session has ended/i.test(err && err.message || '')) { teamSignedOut(err.message); return; }
             f(err, uo);
           }));
         };
         return function () { return r.teamCall(TEAM_TOKEN, k, Array.prototype.slice.call(arguments)); };
       } });
     }
-    function teamSignedOut() {
+    function teamSignedOut(msg) {
       try { localStorage.removeItem('2c_team_token'); localStorage.removeItem('2c_team_email'); } catch (e) { /* fine */ }
       TEAM_TOKEN = '';
-      location.reload();
+      TEAM_EMAIL = '';
+      PORTAL = true;
+      if (!/\bportal\b/.test(document.body.className)) document.body.className += ' portal';
+      document.getElementById('portalChip').hidden = true;
+      viewers.calc.view = 'external';
+      bcData({ brokers: [], clients: [], addresses: [], clientRoute: CLIENT_ROUTE });
+      fillBrokerSelect();
+      portalAsk(typeof msg === 'string' ? msg : 'Your session has ended. Please sign in again.');
     }
 
     var viewers = {
@@ -1977,6 +2028,67 @@
     loadBrokersClients();
     loadSettings(true);
     teamChip();
+    checkForUpdate(true);
+    setInterval(function () { checkForUpdate(false); }, 10 * 60 * 1000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) checkForUpdate(false); });
+
+    // ---------- app version: "What's new" for this kind of account, and an update notice ----------
+    var APP_INFO = null, lastUpdateCheck = 0;
+    function checkForUpdate(first) {
+      if (!first && Date.now() - lastUpdateCheck < 2 * 60 * 1000) return;
+      lastUpdateCheck = Date.now();
+      document.getElementById('appVersionLabel').innerText = '2C Calculator' + (APP_VERSION ? ' v' + APP_VERSION : '');
+      gsr()
+        .withSuccessHandler(function (info) {
+          APP_INFO = info;
+          if (info && info.version && APP_VERSION && info.version !== APP_VERSION) {
+            showBar('A new version of 2C Calculator (v' + esc(info.version) + ') is out.', 'Update now', function () { restartApp(); });
+          } else if (first && !(PORTAL && !PORTAL_CODE)) {
+            maybeShowUpdated();
+          }
+        })
+        .withFailureHandler(function () { /* offline or older server: try again later */ })
+        .getAppInfo();
+    }
+    // Once per version and account type: "Updated to vX" with a link to the notes
+    function maybeShowUpdated() {
+      if (!APP_INFO || !APP_INFO.notes || !APP_INFO.notes.length || APP_INFO.notes[0].v !== APP_VERSION) return;
+      var key = '2c_seen_' + (APP_INFO.audience || 'team');
+      var seen = '';
+      try { seen = localStorage.getItem(key) || ''; } catch (e) { /* storage off */ }
+      if (seen === APP_VERSION) return;
+      try { localStorage.setItem(key, APP_VERSION); } catch (e) { /* fine */ }
+      if (!seen) return;   // first visit on this device: nothing to announce
+      showBar('2C Calculator was updated to v' + esc(APP_VERSION) + '.', "What's new", openWhatsNew);
+    }
+    function showBar(html, action, fn) {
+      var bar = document.getElementById('updateBar');
+      bar.innerHTML = '<span>' + html + '</span><a href="#" id="barAction">' + esc(action) + '</a><button type="button" aria-label="Close" id="barClose">×</button>';
+      bar.hidden = false;
+      document.getElementById('barAction').onclick = function (e) { e.preventDefault(); bar.hidden = true; fn(); };
+      document.getElementById('barClose').onclick = function () { bar.hidden = true; };
+    }
+    function openWhatsNew() {
+      var body = document.getElementById('wnBody');
+      var show = function (info) {
+        body.innerHTML = '<p class="modal-sub">You are on v' + esc(APP_VERSION || (info && info.version) || '') + '. '
+          + (info && info.audience === 'broker' ? 'Changes for brokerages.' : 'Changes for the 2C team.') + '</p>'
+          + (info && info.notes && info.notes.length ? info.notes.map(function (n) {
+            return '<div class="wn-ver">v' + esc(n.v) + (n.date ? ' <small>' + esc(n.date) + '</small>' : '') + '</div><ul>'
+              + n.items.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
+          }).join('') : '<p>No notes yet.</p>');
+      };
+      show(APP_INFO);
+      document.getElementById('whatsNewModal').hidden = false;
+      if (!APP_INFO) gsr().withSuccessHandler(function (info) { APP_INFO = info; show(info); }).getAppInfo();
+    }
+    function closeWhatsNew() { document.getElementById('whatsNewModal').hidden = true; }
+    // A fresh copy of the app: the installed app's page (GitHub) when known, else this page
+    function restartApp() {
+      var link = APP_INFO && APP_INFO.link;
+      if (link) { window.open(link, '_top'); return; }
+      location.reload();
+    }
 
     // ---------- formatting helpers ----------
     function fmt(num) {
@@ -3250,6 +3362,8 @@
           }
           document.getElementById('portalLogin').hidden = true;
           document.body.style.overflow = '';
+          portalLoadProposals();
+          if (APP_INFO) maybeShowUpdated();
           if (after) after();
         })
         .withFailureHandler(function (error) {
@@ -3289,17 +3403,16 @@
       teamStart(d);
     }
     function teamStart(d) {
-      var stored = '';
-      try { stored = localStorage.getItem('2c_team_token') || ''; } catch (e) { /* storage off */ }
-      if (stored) { location.reload(); return; }
-      // Storage is off: switch to the team app for this visit without reloading
+      // Switch this page to the team app (no reload): same as opening it signed in
       TEAM_TOKEN = d.token; TEAM_EMAIL = d.email || ''; PORTAL = false;
       document.body.className = document.body.className.replace(/\bportal\b/g, '');
       document.getElementById('portalLogin').hidden = true;
       document.body.style.overflow = '';
       viewers.calc.view = 'internal';
       teamChip();
+      document.getElementById('portalProposals').hidden = true;
       loadFuel(); loadTolls(); loadRouteDb(); loadBrokersClients(); loadSettings(true);
+      APP_INFO = null; checkForUpdate(true);
     }
     function teamChip() {
       if (!TEAM_TOKEN) return;
@@ -3406,15 +3519,110 @@
       }
     }
 
+    // ----- brokerage portal: save, list and make new versions of the brokerage's own proposals -----
+    var LAST_FORM = null, PORTAL_PROPOSALS = [];
+    function portalSaveProposal(after) {
+      var rec = viewers.calc.record;
+      if (!rec || !LAST_FORM) return;
+      if (rec.proposalId && rec.savedAt) { if (after) after(); return; }
+      var btn = document.getElementById('saveBtn');
+      busy(btn, 'Saving…');
+      rec.proposalId = '__REF__';   // the server puts the new reference number here
+      var clientHtml = buildExternal(rec, true);
+      delete rec.proposalId;
+      gsr()
+        .withSuccessHandler(function (res) {
+          rec.proposalId = res.id;
+          rec.savedAt = res.savedAt;
+          rec.status = res.status || 'Draft';
+          rec.pdfClientUrl = res.pdfClientUrl || '';
+          if (REVISING && REVISING.id === res.revisionOf) cancelRevision(true);
+          doneBtn(btn, 'Saved as ' + res.id, true);
+          toast('Saved as ' + res.id + (res.revisionOf ? ', the new version of ' + res.revisionOf : '') + '.', 'ok');
+          renderView('calc');
+          PORTAL_PROPOSALS = res.proposals || PORTAL_PROPOSALS;
+          renderPortalProposals();
+          if (typeof after === 'function') after();
+        })
+        .withFailureHandler(function (error) {
+          delete rec.proposalId;
+          toastError("Couldn't save the proposal: " + error.message);
+          resetSaveBtn();
+        })
+        .brokerSaveProposal(PORTAL_CODE, LAST_FORM, clientHtml);
+    }
+    function portalLoadProposals() {
+      if (!PORTAL || !PORTAL_CODE) return;
+      var box = document.getElementById('portalProposals');
+      box.hidden = false;
+      document.getElementById('ppList').innerHTML = '<div class="pp-empty">Loading your proposals…</div>';
+      gsr()
+        .withSuccessHandler(function (list) { PORTAL_PROPOSALS = list || []; renderPortalProposals(); })
+        .withFailureHandler(function (error) { document.getElementById('ppList').innerHTML = '<div class="pp-empty">' + esc(error.message) + '</div>'; })
+        .brokerListProposals(PORTAL_CODE);
+    }
+    function versionOf(id) { var m = String(id || '').match(/-R(\d+)$/); return m ? Number(m[1]) : 1; }
+    function renderPortalProposals() {
+      var box = document.getElementById('ppList');
+      if (!PORTAL_PROPOSALS.length) { box.innerHTML = '<div class="pp-empty">No saved proposals yet. Generate one above and press Save proposal.</div>'; return; }
+      box.innerHTML = PORTAL_PROPOSALS.map(function (p) {
+        var replaced = !!p.supersededBy;
+        return '<div class="pp-item"><div><span class="pp-id">' + esc(p.id) + '</span><span class="pp-ver">Version ' + versionOf(p.id) + '</span>'
+          + '<span class="pp-sub">' + esc([p.clientName, p.destination].filter(Boolean).join(' · ')) + '</span>'
+          + '<span class="pp-sub">' + esc(p.proposalDate || '') + (p.validUntil ? ' · valid until ' + esc(p.validUntil) : '')
+          + ' · ' + esc(replaced ? 'Replaced by ' + p.supersededBy : (p.status || 'Draft')) + '</span></div>'
+          + '<div class="pp-amt">' + fmt(p.finalRate) + '<span class="pp-sub">' + (p.taxType === 'VAT' ? 'VAT inclusive' : 'Non-VAT') + '</span></div>'
+          + '<div class="pp-actions"><button type="button" class="btn-glass" onclick="portalViewProposal(\'' + esc(p.id) + '\')">View</button>'
+          + (replaced ? '' : '<button type="button" class="btn-glass accent" onclick="portalNewVersion(\'' + esc(p.id) + '\')">New version</button>')
+          + (p.pdfClientUrl ? '<a class="btn-glass btn-anchor" href="' + esc(p.pdfClientUrl) + '" target="_blank" rel="noopener">Saved PDF</a>' : '')
+          + '</div></div>';
+      }).join('');
+    }
+    function portalGet(id, done) {
+      gsr()
+        .withSuccessHandler(done)
+        .withFailureHandler(function (error) { toastError("Couldn't open " + id + ': ' + error.message); })
+        .brokerGetProposal(PORTAL_CODE, id);
+    }
+    function portalViewProposal(id) {
+      portalGet(id, function (rec) {
+        viewers.calc.record = rec;
+        renderView('calc');
+        document.getElementById('emptyState').style.display = 'none';
+        document.getElementById('resultBox').style.display = 'block';
+        document.getElementById('actionBtns').style.display = 'flex';
+        doneBtn(document.getElementById('saveBtn'), 'Saved as ' + rec.proposalId, true);
+        document.querySelector('.calc-result').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+    // Fills the calculator from a saved proposal; the next save becomes its new version (-R2, -R3, …)
+    function portalNewVersion(id) {
+      portalGet(id, function (rec) {
+        if (rec.supersededBy) { toastError(id + ' already has a newer version: ' + rec.supersededBy + '.'); return; }
+        document.getElementById('clientSel').value = rec.clientId || '';
+        onClientChange();
+        document.getElementById('addrSel').value = rec.addressId || '';
+        if (document.getElementById('addrSel').value !== (rec.addressId || '')) toastError('The delivery address of ' + id + ' is no longer in the list; pick it again.');
+        else onAddressChange();
+        if (rec.taxType) document.getElementById('taxType').value = rec.taxType === 'VAT' ? 'VAT' : 'Non-VAT';
+        REVISING = { id: rec.proposalId, label: 'version ' + versionOf(rec.proposalId) };
+        var note = document.getElementById('revisionNote');
+        note.innerHTML = 'Making a new version of <b>' + esc(rec.proposalId) + '</b>. Change what you need, select Generate proposal, then Save proposal: '
+          + 'it becomes version ' + (versionOf(rec.proposalId) + 1) + ' and replaces ' + esc(rec.proposalId) + '. '
+          + '<a href="#" onclick="cancelRevision(); return false;">Cancel</a>';
+        note.hidden = false;
+        document.getElementById('rateForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+
     function portalSignOut() {
       if (TEAM_TOKEN) {
-        var tk = TEAM_TOKEN;
-        google.script.run.withSuccessHandler(teamSignedOut).withFailureHandler(teamSignedOut).teamSignOut(tk);
-        return;
+        google.script.run.teamSignOut(TEAM_TOKEN);
+        try { localStorage.removeItem('2c_team_token'); localStorage.removeItem('2c_team_email'); } catch (e) { /* fine */ }
       }
       PORTAL_CODE = '';
       try { localStorage.removeItem('2c_portal_token'); } catch (e) { /* fine */ }
-      location.reload();
+      restartApp();   // a fresh page with the sign-in screen
     }
     document.getElementById('plPass').addEventListener('keydown', function (e) { if (e.key === 'Enter') portalSignIn(); });
     document.getElementById('plNew2').addEventListener('keydown', function (e) { if (e.key === 'Enter') portalSetPassword(); });
@@ -4478,6 +4686,7 @@
         incomePct: document.getElementById('incomePct').value,
         taxType: document.getElementById('taxType').value
       };
+      LAST_FORM = formData;
 
       gsr()
         .withSuccessHandler(function (res) {
@@ -4645,6 +4854,7 @@
 
     // after: optional, runs once the proposal is saved (used by "Email to brokerage" on an unsaved proposal)
     function saveData(after) {
+      if (PORTAL) { portalSaveProposal(after); return; }
       var rec = viewers.calc.record;
       if (!rec || (rec.proposalId && rec.savedAt)) { if (after) after(); return; }   // each generated proposal is saved once
       var btn = document.getElementById('saveBtn');

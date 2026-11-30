@@ -9,6 +9,43 @@ var TRUCK_TYPE = 'Trailer';
 var ORIGIN = 'Manila Port, Manila, Philippines';
 var ORIGIN_LABEL = 'Manila Port';
 
+// ---------- App version and "What's new" ----------
+// Raise APP_VERSION with every release. Open pages check it every few minutes and offer "Update now" when it changes.
+// Each release has notes for the 2C team and for brokerages; each account sees only its own.
+var APP_VERSION = '2026.11.30';
+var RELEASE_NOTES = [
+  { v: '2026.11.30', date: '2026-11-30',
+    team: ['Version number at the bottom of the app; you are told when a new version is out, with what changed.',
+           'Brokerages can now save their proposals and make updated versions; they appear in Proposals as "brokerage portal".'],
+    broker: ['Save your proposals and find them under "Your proposals".',
+             'Make an updated version of a saved proposal: it gets the next version number (for example -R2) and replaces the old one.',
+             'Version number at the bottom of the portal; you are told when a new version is out.'] },
+  { v: '2026.11.29', date: '2026-11-29',
+    team: ['One app link for everyone: team members sign in with their email and password (Settings → Team).',
+           'Skyway and NAIAX removed from tolls; SLEX is now "SLEX/MCX" (at grade).',
+           'Southbound trips go through San Marcelino and Osmeña Highway at grade, never C-3 or the NLEX Connector.',
+           'Visayas and Mindanao addresses are no longer offered in the calculator.'],
+    broker: ['Delivery addresses: mainland Luzon only, with provinces grouped by trucking route.'] },
+  { v: '2026.11.26', date: '2026-11-26',
+    team: ['Truck route database: each municipality has a fixed route (Destination Index and the route sheets).',
+           'Province dropdown grouped by trucking corridor; island and no-road destinations removed.',
+           'Nueva Ecija and Region II via SCTEX exit Tarlac and CLLEX. Trailers never use the Skyway.'],
+    broker: ['Add your own clients and delivery addresses from the calculator.'] }
+];
+// Called by the page: the current version and the notes for this kind of account (team or brokerage)
+function getAppInfo() {
+  var broker = brokerMode_();
+  var teamLink = '';
+  try { teamLink = String(settings_().team_app_url || '').trim(); } catch (e) { /* fine */ }
+  return {
+    version: APP_VERSION,
+    audience: broker ? 'broker' : 'team',
+    link: broker ? PORTAL_PAGE : (teamLink || TEAM_APP_URL_DEFAULT),   // where "Update now" and Sign out reopen the app
+    notes: RELEASE_NOTES.map(function (n) { return { v: n.v, date: n.date, items: (broker ? n.broker : n.team) || [] }; })
+      .filter(function (n) { return n.items.length; })
+  };
+}
+
 // Browser-tab / home-screen icon for the web app: the 2C logo as a square PNG, served from the GitHub repo.
 // Apps Script needs a public PNG/ICO URL for this (data: URLs are not accepted).
 var FAVICON_URL = 'https://raw.githubusercontent.com/ManuObuenIII/2CRateCalculator/main/assets/favicon-192.png';
@@ -307,6 +344,7 @@ function saveSettings(values) {
 function doGet(e) {
   var t = HtmlService.createTemplateFromFile('Index');
   t.brokerMode = brokerMode_() || !!(e && e.parameter && e.parameter.portal === 'broker');
+  t.appVersion = APP_VERSION;
   return t.evaluate()
     .setTitle('2C Calculator · 2C Trucking')
     .setFaviconUrl(FAVICON_URL)
@@ -631,6 +669,94 @@ function brokerSaveAddress(code, a) {
   try { saveAddress(a); } finally { BROKER_CALL_ = false; }
   return brokerData_(row);
 }
+// ----- Brokerage portal: saved proposals and versions (revisions) -----
+// A brokerage saves what it priced; the server prices it again from the same inputs (so the saved figures can't be
+// edited in the browser) and stores the full record. The brokerage only ever gets its own proposals back, with the
+// client-facing details (no internal costs).
+var BROKER_RECORD_KEEP_ = ['proposalId', 'proposalDate', 'savedAt', 'companyName', 'brokerId', 'clientId', 'clientName',
+  'addressId', 'destination', 'destinationArea', 'supersededBy', 'effectiveStatus', 'validUntil', 'clientRoute',
+  'brokerContact', 'brokerPosition', 'brokerEmail', 'clientContact', 'includeMoa', 'includeTruck'];
+function brokerSaveProposal(code, data, clientHtml) {
+  var row = brokerFromAuth_(code);
+  var who = portalSession_(code);
+  data = data || {};
+  brokerOwnsClient_(row.v[0], data.clientId);
+  var client = findRow_(clientsSheet_(), CLIENT_HEAD.length, data.clientId);
+  var addr = findRow_(addressesSheet_(), ADDRESS_HEAD.length, data.addressId);
+  if (!addr || addr.v[1] !== data.clientId) throw new Error('Choose one of your client\'s delivery addresses.');
+  var revisionOf = '';
+  if (data.revisionOf) {
+    var mine = brokerProposals_(row.v[0]).filter(function (p) { return p.id === data.revisionOf; })[0];
+    if (!mine) throw new Error('You can only make a new version of one of your own proposals.');
+    if (mine.supersededBy) throw new Error(data.revisionOf + ' already has a newer version (' + mine.supersededBy + '). Make the new version from that one.');
+    revisionOf = data.revisionOf;
+  }
+  BROKER_CALL_ = true;
+  try {
+    var d = {};
+    for (var k in data) d[k] = data[k];
+    d.brokerId = row.v[0];
+    d.adminPct = settingNum_('portal_admin_pct', 5);
+    d.incomePct = settingNum_('portal_net_pct', 20);
+    d.additionalExpenses = 0;
+    d.distanceOverride = '';
+    d.revisionOf = revisionOf;
+    var rec = calculate_(d);
+    var full = composeAddress_({ line: addr.v[5], barangay: addr.v[4], city: addr.v[3], province: addr.v[2] }) || addr.v[6];
+    rec.companyName = row.v[1];
+    rec.brokerId = row.v[0];
+    rec.brokerContact = row.v[2] || '';
+    rec.brokerPosition = row.v[5] || '';
+    rec.brokerEmail = row.v[6] || '';
+    rec.clientId = data.clientId;
+    rec.clientName = client ? client.v[2] : '';
+    rec.clientContact = client ? client.v[3] : '';
+    rec.clientRoute = CLIENT_ROUTE;
+    rec.addressId = data.addressId;
+    rec.destination = full;
+    rec.destinationArea = composeAddress_({ barangay: addr.v[4], city: addr.v[3], province: addr.v[2] });
+    rec.proposalDate = data.proposalDate || dateKey_(new Date());
+    rec.includeMoa = false;
+    rec.includeTruck = false;
+    rec.revisionOf = revisionOf;
+    rec.preparedBy = who.email + ' (brokerage portal)';
+    delete rec.mapImage;
+    delete rec.mapImageWide;
+    var res = saveToDatabase(rec, clientHtml ? { clientHtml: String(clientHtml) } : null);
+    return { id: res.id, savedAt: res.savedAt, status: res.status, pdfClientUrl: res.pdfClientUrl, pdfError: res.pdfError,
+             revisionOf: revisionOf, proposals: brokerProposals_(row.v[0]) };
+  } finally { BROKER_CALL_ = false; }
+}
+// One line per proposal of this brokerage, newest first: client-facing details only
+function brokerProposals_(brokerId) {
+  var was = BROKER_CALL_;
+  BROKER_CALL_ = true;
+  try {
+    return getSavedProposals().filter(function (p) { return p.brokerId === brokerId; }).map(function (p) {
+      return { id: p.id, savedAt: p.savedAt, proposalDate: p.proposalDate, clientName: p.clientName, destination: p.destination,
+               grossRate: p.grossRate, taxAmount: p.taxAmount, finalRate: p.finalRate, taxType: p.taxType, validUntil: p.validUntil,
+               status: p.effectiveStatus, revisionOf: p.revisionOf, supersededBy: p.supersededBy, preparedBy: p.preparedBy,
+               pdfClientUrl: p.pdfClientUrl };
+    });
+  } finally { BROKER_CALL_ = was; }
+}
+function brokerListProposals(code) {
+  return brokerProposals_(brokerFromAuth_(code).v[0]);
+}
+// One saved proposal of this brokerage, as the client proposal (no internal costs)
+function brokerGetProposal(code, id) {
+  var row = brokerFromAuth_(code);
+  var rec;
+  BROKER_CALL_ = true;
+  try { rec = getSavedProposal(id); } finally { BROKER_CALL_ = false; }
+  if (!rec || rec.brokerId !== row.v[0]) throw new Error('Proposal ' + id + ' was not found.');
+  var out = forBroker_(rec, row.v[1]);
+  BROKER_RECORD_KEEP_.forEach(function (k) { if (rec[k] !== undefined) out[k] = rec[k]; });
+  out.preparedBy = rec.preparedBy || '';
+  out.status = rec.status;
+  out.pdfClientUrl = rec.pdfClientUrl || '';
+  return out;
+}
 function brokerOwnsClient_(brokerId, clientId) {
   var found = findRow_(clientsSheet_(), CLIENT_HEAD.length, clientId);
   if (!found || found.v[1] !== brokerId) throw new Error('Choose one of your own clients.');
@@ -652,7 +778,7 @@ function brokerData_(row) {
 var BROKER_KEEP_ = ['truckType', 'pricingModel', 'validityDays', 'validUntil', 'terms', 'signatory', 'vatRate', 'status', 'source',
   'distance', 'podKm', 'distanceSource', 'routeVia', 'routeMap', 'mapImage', 'mapImageWide', 'fuelPrice', 'fuelPriceDate',
   'rateCard', 'grossRate', 'taxType', 'taxAmount', 'finalRate', 'preparedBy', 'discount', 'adjustment', 'cardRate', 'metroCorridor', 'tollDirection',
-  'routeId', 'routeName'];
+  'routeId', 'routeName', 'revisionOf'];
 function forBroker_(res, brokerName) {
   var out = {};
   BROKER_KEEP_.forEach(function (k) { if (res[k] !== undefined) out[k] = res[k]; });
@@ -3440,7 +3566,7 @@ function saveToDatabase(record, pdfs) {
     // Save both PDFs to Drive first, so the sheet row can link to them.
     // If Drive fails, the proposal is still saved and the app says the PDFs weren't.
     var pdfError = '';
-    if (pdfs && (pdfs.clientHtml || pdfs.clientPdf) && pdfs.internalHtml) {
+    if (pdfs && (pdfs.clientHtml || pdfs.clientPdf)) {
       try {
         var folder = getProposalFolder_();
         var client = String(record.companyName || 'Client').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
@@ -3449,12 +3575,15 @@ function saveToDatabase(record, pdfs) {
           ? Utilities.newBlob(Utilities.base64Decode(pdfs.clientPdf), MimeType.PDF, base + ' - Rate Proposal.pdf')
           : pdfBlob_(pdfs.clientHtml.split('__REF__').join(record.proposalId), base + ' - Rate Proposal.pdf');
         var clientFile = folder.createFile(clientBlob);
-        var internalFile = folder.createFile(pdfBlob_(pdfs.internalHtml.split('__REF__').join(record.proposalId),
-          base + ' - Internal Cost Sheet.pdf'));
         shareForApp_(clientFile);
-        shareForApp_(internalFile);
         record.pdfClientUrl = clientFile.getUrl();
-        record.pdfInternalUrl = internalFile.getUrl();
+        record.pdfInternalUrl = '';
+        if (pdfs.internalHtml) {
+          var internalFile = folder.createFile(pdfBlob_(pdfs.internalHtml.split('__REF__').join(record.proposalId),
+            base + ' - Internal Cost Sheet.pdf'));
+          shareForApp_(internalFile);
+          record.pdfInternalUrl = internalFile.getUrl();
+        }
       } catch (e) {
         record.pdfClientUrl = '';
         record.pdfInternalUrl = '';
