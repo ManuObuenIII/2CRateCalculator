@@ -90,7 +90,15 @@ who is using an Execute-as-me app, so:
   (tab "Team Users" holds the salted password hashes). Every call from a signed-in team member goes through
   `teamCall(token, name, args)`, which runs it as that member (`TEAM_USER_`): proposals show them as preparer,
   and client emails go out from the owner's account with replies to the team member.
-- Everyone else gets the brokerage sign-in.
+- Everyone else gets the brokerage sign-in. On a run-as-the-user deployment, only the owner (remembered in Script
+  Properties as `owner_email`, else the owner of the rates spreadsheet) and the Google accounts on Settings → Team get
+  the team app; any other Google account gets the brokerage view.
+- The brokerage portal page adds `?portal=broker` to the app address, so it always shows the brokerage view, even in a
+  browser signed in to the owner's Google account (use it to test a brokerage account) and even when a team sign-in is
+  remembered on that device.
+- Sign-in emails (team and brokerages) show the username (always the person's email address) and the temporary
+  password in a box, and a button that opens the app; the long link is not printed (only the plain-text copy for mail
+  apps without HTML carries it).
 
 ## App version and "What's new"
 

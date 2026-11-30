@@ -56,7 +56,7 @@
       <div class="spin" id="spin"></div>
       <p id="lead">Loading the brokerage portal…</p>
       <button class="btn alt" id="install" hidden type="button">Install app</button>
-      <p class="small"><a id="openLink" href="#" target="_blank" rel="noopener">Open in the browser instead</a> · <a href="https://github.com/ManuObuenIII/2CRateCalculator">Source code</a></p>
+      <p class="small"><a id="openLink" href="#" target="_blank" rel="noopener">Open in the browser instead</a></p>
     </main>
   </div>
 
@@ -70,6 +70,8 @@
       if (!APP_URL) APP_URL = localStorage.getItem('2c_portal_app') || '';
     } catch (e) { /* storage off: the link must carry the address */ }
     if (!APP_URL) APP_URL = 'https://script.google.com/macros/s/AKfycbwayUIlMOZnLgQ7H-FiThryPfalQtvMfg-D3LUywyMduXx1y00i7pXtSf1e4goPojx_/exec';   // the current portal deployment
+    // ?portal=broker: this page always opens the brokerage view, even in a browser signed in to the owner's Google account
+    if (APP_URL && !/[?&]portal=broker\b/.test(APP_URL)) APP_URL += (APP_URL.indexOf('?') < 0 ? '?' : '&') + 'portal=broker';
     var app = document.getElementById('app'), splash = document.getElementById('splash'), lead = document.getElementById('lead');
     var ua = navigator.userAgent;
     var standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true

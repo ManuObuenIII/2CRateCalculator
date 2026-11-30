@@ -1854,9 +1854,9 @@
     <div class="modal-panel glass">
       <div id="plStep1">
         <h3 id="plTitle">Sign in</h3>
-        <p class="modal-sub">2C team members and brokerages: sign in with the email and password 2C Trucking sent you.</p>
+        <p class="modal-sub">Sign in with the username and password from your 2C Trucking sign-in email.</p>
         <div class="form-group">
-          <label for="plEmail">Email</label>
+          <label for="plEmail">Username (your email)</label>
           <input type="email" id="plEmail" maxlength="120" autocomplete="username" placeholder="name@company.com">
         </div>
         <div class="form-group">
@@ -1965,13 +1965,14 @@
     // Two proposal viewers: the calculator's result, and a saved proposal opened from the Proposals tab
     // Brokerage portal (the second deployment, run as the owner): set by the server when the page is built
     var PORTAL = <?!= brokerMode ? 'true' : 'false' ?>;
+    var PORTAL_PAGE_MODE = <?!= portalPage ? 'true' : 'false' ?>;   // opened from the brokerage portal page: brokerage view only
     var APP_VERSION = '<?!= appVersion ?>';   // the version this page was served with (Code.gs APP_VERSION)
     var PORTAL_CODE = '';   // the session token from portalSignIn (kept on this device until it expires or Sign out)
     var PORTAL_EMAIL = '';
     // 2C team member signed in on the shared (run-as-owner) link: the full team app, every call through teamCall()
     var TEAM_TOKEN = '', TEAM_EMAIL = '';
     try {
-      if (PORTAL) { TEAM_TOKEN = localStorage.getItem('2c_team_token') || ''; TEAM_EMAIL = localStorage.getItem('2c_team_email') || ''; }
+      if (PORTAL && !PORTAL_PAGE_MODE) { TEAM_TOKEN = localStorage.getItem('2c_team_token') || ''; TEAM_EMAIL = localStorage.getItem('2c_team_email') || ''; }
     } catch (e) { /* storage off */ }
     if (TEAM_TOKEN) PORTAL = false;
     try { PORTAL_CODE = PORTAL ? (localStorage.getItem('2c_portal_token') || '') : ''; } catch (e) { /* storage off */ }
@@ -2048,7 +2049,7 @@
           }
         })
         .withFailureHandler(function () { /* offline or older server: try again later */ })
-        .getAppInfo();
+        .getAppInfo(PORTAL ? 'broker' : 'team');
     }
     // Once per version and account type: "Updated to vX" with a link to the notes
     function maybeShowUpdated() {
@@ -2080,7 +2081,7 @@
       };
       show(APP_INFO);
       document.getElementById('whatsNewModal').hidden = false;
-      if (!APP_INFO) gsr().withSuccessHandler(function (info) { APP_INFO = info; show(info); }).getAppInfo();
+      if (!APP_INFO) gsr().withSuccessHandler(function (info) { APP_INFO = info; show(info); }).getAppInfo(PORTAL ? 'broker' : 'team');
     }
     function closeWhatsNew() { document.getElementById('whatsNewModal').hidden = true; }
     // A fresh copy of the app: the installed app's page (GitHub) when known, else this page
@@ -3457,7 +3458,7 @@
     }
     function portalSignIn() {
       var email = document.getElementById('plEmail').value.trim(), pass = document.getElementById('plPass').value;
-      if (!email || !pass) { portalAsk('Enter your email and password.'); return; }
+      if (!email || !pass) { portalAsk('Enter your username (email) and password.'); return; }
       busy(document.getElementById('plGo'), 'Signing in…');
       gsr()
         .withSuccessHandler(function (d) {

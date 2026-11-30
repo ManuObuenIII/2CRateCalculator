@@ -12,8 +12,14 @@ var ORIGIN_LABEL = 'Manila Port';
 // ---------- App version and "What's new" ----------
 // Raise APP_VERSION with every release. Open pages check it every few minutes and offer "Update now" when it changes.
 // Each release has notes for the 2C team and for brokerages; each account sees only its own.
-var APP_VERSION = '2026.11.30';
+var APP_VERSION = '2026.11.30.2';
 var RELEASE_NOTES = [
+  { v: '2026.11.30.2', date: '2026-11-30',
+    team: ['The brokerage portal link always opens the brokerage view, even on your own computer: use it to test a brokerage account.',
+           'Only the owner and the Google accounts on Settings → Team get the team app; everyone else gets the brokerage sign-in.',
+           'The "Source code" link is gone from the app pages.',
+           'Sign-in emails (team and brokerages) show the username and password in a box and a button to open the app, instead of the long link.'],
+    broker: ['Sign-in emails show your username and password and a button to open the portal.'] },
   { v: '2026.11.30', date: '2026-11-30',
     team: ['Version number at the bottom of the app; you are told when a new version is out, with what changed.',
            'Brokerages can now save their proposals and make updated versions; they appear in Proposals as "brokerage portal".'],
@@ -33,8 +39,8 @@ var RELEASE_NOTES = [
     broker: ['Add your own clients and delivery addresses from the calculator.'] }
 ];
 // Called by the page: the current version and the notes for this kind of account (team or brokerage)
-function getAppInfo() {
-  var broker = brokerMode_();
+function getAppInfo(audience) {
+  var broker = brokerMode_() || audience === 'broker';
   var teamLink = '';
   try { teamLink = String(settings_().team_app_url || '').trim(); } catch (e) { /* fine */ }
   return {
@@ -48,7 +54,7 @@ function getAppInfo() {
 
 // Browser-tab / home-screen icon for the web app: the 2C logo as a square PNG, served from the GitHub repo.
 // Apps Script needs a public PNG/ICO URL for this (data: URLs are not accepted).
-var FAVICON_URL = 'https://raw.githubusercontent.com/ManuObuenIII/2CRateCalculator/main/assets/favicon-192.png';
+var FAVICON_URL = 'https://manuobueniii.github.io/2CRateCalculator/assets/favicon-192.png';   // the app pages' copy (no link to the code)
 // The brokerage portal page on GitHub Pages (installable on phones). The portal deployment's own address is
 // added after the # so the page knows which Apps Script app to open: <PORTAL_PAGE>#<portal_url from Settings>.
 var PORTAL_PAGE = 'https://manuobueniii.github.io/2CRateCalculator/portal/';
@@ -343,7 +349,10 @@ function saveSettings(values) {
 //                    (set per brokerage in Brokerages & clients) and can only generate the client proposal.
 function doGet(e) {
   var t = HtmlService.createTemplateFromFile('Index');
-  t.brokerMode = brokerMode_() || !!(e && e.parameter && e.parameter.portal === 'broker');
+  // ?portal=broker (the GitHub brokerage page adds it): always the brokerage view, even for the owner's own browser
+  var portalPage = !!(e && e.parameter && e.parameter.portal === 'broker');
+  t.brokerMode = portalPage || brokerMode_();
+  t.portalPage = portalPage;
   t.appVersion = APP_VERSION;
   return t.evaluate()
     .setTitle('2C Calculator · 2C Trucking')
@@ -355,13 +364,48 @@ function doGet(e) {
 
 // ---------- Brokerage portal ----------
 // In the portal deployment the script runs as the owner, so the person using it is not the effective user.
+// Team app only for: the owner (Google says the visitor is the owner), team members signed in with their team
+// password (TEAM_USER_), and, on a run-as-the-user deployment, Google accounts on Settings → Team.
+// Everyone else is a brokerage, however they reached the app.
+var BROKER_MODE_MEMO_ = null;
 function brokerMode_() {
   if (TEAM_USER_) return false;   // a 2C team member signed in on the shared link (see TEAM SIGN-IN)
+  if (BROKER_MODE_MEMO_ !== null) return BROKER_MODE_MEMO_;
+  var broker = true;
   try {
-    var active = String(Session.getActiveUser().getEmail() || '').toLowerCase();
-    var eff = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
-    return !active || active !== eff;
-  } catch (err) { return true; }
+    var active = normEmail_(Session.getActiveUser().getEmail());
+    var eff = normEmail_(Session.getEffectiveUser().getEmail());
+    if (!active || active !== eff) {
+      rememberOwner_(eff);   // runs as the owner: the effective user is the owner
+    } else {
+      // The visitor runs the code as themselves: the owner on the run-as-owner link, or anyone on a run-as-user deployment
+      var owner = ownerEmail_();
+      broker = owner && active === owner ? false : teamListEmails_().indexOf(active) < 0;
+    }
+  } catch (err) { broker = true; }   // e.g. a stranger on a run-as-user deployment can't open the settings sheet
+  BROKER_MODE_MEMO_ = broker;
+  return broker;
+}
+function rememberOwner_(email) {
+  email = normEmail_(email);
+  if (!email) return;
+  try {
+    var props = PropertiesService.getScriptProperties();
+    if (props.getProperty('owner_email') !== email) props.setProperty('owner_email', email);
+  } catch (e) { /* fine */ }
+}
+// The app owner: remembered from the run-as-owner link, else the owner of the rates spreadsheet
+function ownerEmail_() {
+  var owner = '';
+  try { owner = PropertiesService.getScriptProperties().getProperty('owner_email') || ''; } catch (e) { /* unknown */ }
+  if (owner) return owner;
+  try { owner = normEmail_(DriveApp.getFileById(DRIVER_MATRIX_ID).getOwner().getEmail()); } catch (e) { owner = ''; }
+  if (owner) rememberOwner_(owner);
+  return owner;
+}
+// Settings → Team, as listed (without the owner)
+function teamListEmails_() {
+  return String(settings_().team_emails || '').split(/[,;\s]+/).map(normEmail_).filter(Boolean);
 }
 // Guard on everything a brokerage must not reach (settings, masterlist, saved proposals, other brokerages…)
 var BROKER_CALL_ = false;
@@ -486,26 +530,53 @@ function teamUsersStatus_() {
 function sendTeamInvite_(email, temp, isReset) {
   var who = signatory_();
   var app = String(settings_().team_app_url || '').trim() || TEAM_APP_URL_DEFAULT;
-  var lines = [
-    'Hello,',
-    '',
-    (isReset ? 'Your password for the ' : 'You now have a sign-in for the ') + (who.company || '2C Trucking') + ' trailer rate calculator (2C Calculator)' + (isReset ? ' has been reset.' : '.'),
-    '',
-    'Sign in with:',
-    '  Email: ' + email,
-    '  Temporary password: ' + temp,
-    '  App: ' + app,
-    '',
-    'Open the app, sign in, and choose your own password the first time. You stay signed in on that device for ' + TEAM_SESSION_DAYS + ' days.',
-    'On a phone, add the app to your home screen: Chrome shows an "Install app" button; in Safari use Share, then "Add to Home Screen".',
-    '',
-    'Regards,',
-    who.company || '2C Trucking'
-  ];
-  try {
-    MailApp.sendEmail({ to: email, subject: '2C Calculator – your team sign-in', body: lines.join('\n'), name: who.company || '2C Trucking' });
-    return true;
-  } catch (e) { console.error('Team invite not sent to ' + email + ': ' + e.message); return false; }
+  var company = who.company || '2C Trucking';
+  return sendSignInEmail_({
+    to: email, temp: temp, url: app, button: 'Open 2C Calculator',
+    subject: '2C Calculator – your team sign-in',
+    intro: [(isReset ? 'Your password for the ' : 'You now have a sign-in for the ') + company + ' trailer rate calculator (2C Calculator)' + (isReset ? ' has been reset.' : '.')],
+    after: ['Press the button, sign in with the username and password above, and choose your own password the first time. You stay signed in on that device for ' + TEAM_SESSION_DAYS + ' days.',
+            'On a phone, add the app to your home screen: Chrome shows an "Install app" button; in Safari use Share, then "Add to Home Screen".']
+  });
+}
+// Sign-in emails (team and brokerages): username and password in a box, and a button to open the app (the link itself
+// is not printed; only the plain-text copy for mail apps that cannot show HTML carries it)
+function sendSignInEmail_(o) {
+  var who = signatory_();
+  var company = who.company || '2C Trucking';
+  var esc = function (x) { return String(x).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var para = function (t) { return '<p style="margin:0 0 14px">' + esc(t) + '</p>'; };
+  var cell = 'padding:7px 0;font-size:14px;vertical-align:top';
+  var logo = null;
+  try { logo = brandLogoBlob_(); } catch (e) { logo = null; }
+  var html = '<div style="background:#F7F1F0;padding:28px 12px;font-family:Helvetica,Arial,sans-serif;color:#17191D;font-size:14px;line-height:1.55">'
+    + '<div style="max-width:560px;margin:0 auto;background:#FFFFFF;border-radius:16px;border-top:4px solid #D93126;padding:26px 28px">'
+    + (logo ? '<img src="cid:logo" alt="' + esc(company) + '" style="display:block;height:48px;width:auto;margin-bottom:18px">'
+            : '<div style="font-size:22px;font-weight:bold;color:#D93126;margin-bottom:18px">' + esc(company) + '</div>')
+    + para('Hello,') + o.intro.map(para).join('')
+    + '<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;background:#F7F1F0;border-radius:12px;margin:4px 0 20px">'
+    + '<tr><td style="padding:14px 18px">'
+    + '<div style="font-size:12px;font-weight:bold;letter-spacing:.06em;text-transform:uppercase;color:#7A2A24;margin-bottom:4px">Your sign-in</div>'
+    + '<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse">'
+    + '<tr><td style="' + cell + ';color:#454A52;padding-right:14px;width:1%">Username</td><td style="' + cell + ';font-weight:bold;word-break:break-all">' + esc(o.to) + '</td></tr>'
+    + '<tr><td style="' + cell + ';color:#454A52;padding-right:18px">Password</td><td style="' + cell + '"><span style="font-family:Menlo,Consolas,monospace;font-size:16px;font-weight:bold;letter-spacing:.04em;background:#FFFFFF;border:1px solid #E3D6D4;border-radius:6px;padding:3px 8px">' + esc(o.temp) + '</span>'
+    + '<div style="font-size:12px;color:#454A52;margin-top:4px">Temporary: you choose your own the first time you sign in.</div></td></tr>'
+    + '</table></td></tr></table>'
+    + (o.url
+      ? '<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 22px"><tr><td style="border-radius:10px;background:#D93126">'
+        + '<a href="' + esc(o.url) + '" target="_blank" style="display:inline-block;padding:13px 26px;font-size:15px;font-weight:bold;color:#FFFFFF;text-decoration:none;border-radius:10px">' + esc(o.button) + '</a>'
+        + '</td></tr></table>'
+      : para('Ask ' + company + ' for the link to sign in.'))
+    + o.after.map(para).join('')
+    + '<p style="margin:22px 0 0">Regards,<br>' + esc(company) + '</p>'
+    + '</div></div>';
+  var text = ['Hello,', ''].concat(o.intro, ['', 'Your sign-in', '  Username: ' + o.to, '  Password: ' + o.temp + ' (temporary)', '',
+    o.url ? o.button + ': ' + o.url : 'Ask ' + company + ' for the link to sign in.', ''],
+    o.after.map(function (t) { return t.replace('Press the button', 'Open the link'); }), ['', 'Regards,', company]).join('\n');
+  var mail = { to: o.to, subject: o.subject, body: text, htmlBody: html, name: company };
+  if (logo) mail.inlineImages = { logo: logo };
+  try { MailApp.sendEmail(mail); return true; }
+  catch (e) { console.error('Sign-in email not sent to ' + o.to + ': ' + e.message); return false; }
 }
 function teamOnly_() {
   if (brokerMode_() && !BROKER_CALL_) throw new Error('Not available in the brokerage portal.');
@@ -575,28 +646,15 @@ function portalUsersOf_(brokerId) {
 // The sign-in email, from the admin's own account (the team app runs as the person using it)
 function sendPortalInvite_(email, temp, brokerName, isReset) {
   var who = signatory_();
-  var url = portalLink_();
-  var lines = [
-    'Hello,',
-    '',
-    (isReset ? 'Your password for the ' : 'You have been given access to the ') + (who.company || '2C Trucking') + ' brokerage portal for ' + brokerName + (isReset ? ' has been reset.' : '.'),
-    'Use it to price trailer trips for your clients and download the client proposal.',
-    '',
-    'Sign in with:',
-    '  Email: ' + email,
-    '  Temporary password: ' + temp,
-    url ? '  Portal link: ' + url : '  Portal link: (ask ' + (who.company || '2C Trucking') + ' for the link)',
-    '',
-    'Open the link, sign in, and you will be asked to choose your own password the first time.',
-    'On a phone you can add the portal to your home screen: Chrome shows an "Install app" button; in Safari use Share, then "Add to Home Screen".',
-    '',
-    'Regards,',
-    who.company || '2C Trucking'
-  ];
-  try {
-    MailApp.sendEmail({ to: email, subject: (who.company || '2C Trucking') + ' brokerage portal – your sign-in details', body: lines.join('\n'), name: who.company || '2C Trucking' });
-    return true;
-  } catch (e) { console.error('Portal invite not sent to ' + email + ': ' + e.message); return false; }
+  var company = who.company || '2C Trucking';
+  return sendSignInEmail_({
+    to: email, temp: temp, url: portalLink_(), button: 'Open the brokerage portal',
+    subject: company + ' brokerage portal – your sign-in details',
+    intro: [(isReset ? 'Your password for the ' : 'You have been given access to the ') + company + ' brokerage portal for ' + brokerName + (isReset ? ' has been reset.' : '.'),
+            'Use it to price trailer trips for your clients and download the client proposal.'],
+    after: ['Press the button, sign in with the username and password above, and choose your own password the first time.',
+            'On a phone you can add the portal to your home screen: Chrome shows an "Install app" button; in Safari use Share, then "Add to Home Screen".']
+  });
 }
 // Portal: email + password → a session token the page sends with every later call
 function portalSignIn(email, password) {
@@ -801,7 +859,7 @@ function include(name) {
 }
 
 function calculateRateFromWeb(data) {
-  if (brokerMode_()) return calculateForBroker_(data);
+  if (brokerMode_() || (data && data.brokerAuth)) return calculateForBroker_(data);   // brokerAuth: sent from the brokerage view
   return calculate_(data);
 }
 function calculateForBroker_(data) {
@@ -3186,7 +3244,7 @@ function generatePDFProposal(htmlContent) {
 // Returns { id, pdf (base64), docs: { moa, truck } (base64), missing: [labels not in Drive] }.
 function renderProposalPdf(htmlContent, opts) {
   opts = opts || {};
-  if (brokerMode_()) {
+  if (brokerMode_() || opts.brokerAuth) {
     var who = brokerFromAuth_(opts.brokerAuth);
     opts = { brokerId: who.v[0], includeMoa: !!opts.includeMoa, includeTruck: !!opts.includeTruck, newId: false };
   }
