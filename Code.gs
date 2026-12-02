@@ -12,8 +12,12 @@ var ORIGIN_LABEL = 'Manila Port';
 // ---------- App version and "What's new" ----------
 // Raise APP_VERSION with every release. Open pages check it every few minutes and offer "Update now" when it changes.
 // Each release has notes for the 2C team and for brokerages; each account sees only its own.
-var APP_VERSION = '2026.11.30.4';
+var APP_VERSION = '2026.12.02';
 var RELEASE_NOTES = [
+  { v: '2026.12.02', date: '2026-12-02',
+    team: ['Route N03-BAMBAN (Capas, Bamban): leaves SCTEX at the New Clark City exit and no longer drives into New Clark City and back.',
+           'If a route\'s exit stop would send the trailer off the road and back, it is skipped and the cost sheet says which stop to fix.'],
+    broker: ['Trips to Capas and Bamban, Tarlac follow the shorter route from the SCTEX New Clark City exit.'] },
   { v: '2026.11.30.4', date: '2026-11-30',
     team: ['ERP API: saved proposals are sent to the ERP every 10 minutes (Settings → ERP API).',
            'Settings saved twice in the sheet now save correctly.'],
@@ -1073,6 +1077,8 @@ function calculate_(data) {
     routeCont: dbRoute ? dbRoute.cont : '',
     routeStops: dbRoute ? dbRoute.stops : [],
     routeNotes: dbRoute ? dbRoute.notes : '',
+    routeStopSkipped: route && route.stopSkipped ? route.stopSkipped : null,   // { stop, oneWayKm }: exit stop off the road, skipped
+    routeSheet: dbRoute ? dbRoute.sheet : '',
     destCoverage: cover ? cover.coverage : '',
     destCoverageNote: cover ? (cover.notes || cover.land) : '',
     truckDetour: route ? (route.detour || '') : '',
@@ -2491,8 +2497,90 @@ function dbRoutePlan_(route) {
   return {
     via: route.stops.slice(),
     dir: route.dir,
-    tollFree: { always: true, free: function (i) { return !(tolled && i >= entry && i < exit); } }
+    // exitStop: the expressway exit (a stop number = its place in [port, stops…, address]); checked for a detour
+    tollFree: { always: true, free: function (i) { return !(tolled && i >= entry && i < exit); },
+                exitStop: tolled && route.exit !== 'D' && exit <= n ? exit : 0 }
   };
+}
+
+// ---------- Out-and-back detours at a route's exit stop ----------
+// A stop typed as a name ("SCTEX New Clark City Exit, Bamban, Tarlac") can be placed by Google Maps somewhere off the
+// road (there: inside New Clark City), so the truck would drive there and back. When the road after the exit stop runs
+// back along the road before it for SPUR_MIN_KM or more, the stop is skipped: Google then takes the toll roads up to the
+// address and leaves the expressway where it fits. The cost sheet says so, to fix the stop (use "lat, lng").
+var SPUR_MIN_KM = 1;
+var SPUR_NEAR_M = 80;      // the two carriageways of a divided road are within this
+function legPoints_(leg) {
+  var pts = [];
+  ((leg && leg.steps) || []).forEach(function (st) {
+    var p = st.polyline && st.polyline.points ? decodePolyline_(st.polyline.points) : [];
+    if (!p.length && st.start_location && st.end_location) p = [[st.start_location.lat, st.start_location.lng], [st.end_location.lat, st.end_location.lng]];
+    pts = pts.concat(pts.length ? p.slice(1) : p);
+  });
+  return pts;
+}
+function metersBetween_(a, b) {
+  var r = Math.PI / 180, dLat = (b[0] - a[0]) * r, dLng = (b[1] - a[1]) * r;
+  var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 12742000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+function pointSegMeters_(p, a, b) {
+  var kx = Math.cos(p[0] * Math.PI / 180) * 111320, ky = 110574;
+  var ax = (a[1] - p[1]) * kx, ay = (a[0] - p[0]) * ky, bx = (b[1] - p[1]) * kx, by = (b[0] - p[0]) * ky;
+  var dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+  var t = l2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0;
+  var x = ax + t * dx, y = ay + t * dy;
+  return Math.sqrt(x * x + y * y);
+}
+// km at the start of `after` (the leg leaving a stop) that runs back along the end of `before` (the leg reaching it)
+function spurKm_(before, after) {
+  var tail = legPoints_(before), head = legPoints_(after);
+  if (tail.length < 2 || head.length < 2) return 0;
+  var acc = 0, i = tail.length - 1;
+  while (i > 0 && acc < 40000) { acc += metersBetween_(tail[i], tail[i - 1]); i--; }
+  tail = tail.slice(i);
+  // tail segments by grid cell (about 550 m), so each check looks at a few segments only
+  var CELL = 0.005, grid = {};
+  var key = function (la, ln) { return Math.floor(la / CELL) + ':' + Math.floor(ln / CELL); };
+  for (var j = 1; j < tail.length; j++) {
+    var a = tail[j - 1], b = tail[j];
+    var la0 = Math.floor((Math.min(a[0], b[0])) / CELL), la1 = Math.floor((Math.max(a[0], b[0])) / CELL);
+    var ln0 = Math.floor((Math.min(a[1], b[1])) / CELL), ln1 = Math.floor((Math.max(a[1], b[1])) / CELL);
+    for (var x = la0; x <= la1; x++) for (var y = ln0; y <= ln1; y++) (grid[x + ':' + y] = grid[x + ':' + y] || []).push(j);
+  }
+  var near = function (p) {
+    var cx = Math.floor(p[0] / CELL), cy = Math.floor(p[1] / CELL);
+    for (var x = cx - 1; x <= cx + 1; x++) for (var y = cy - 1; y <= cy + 1; y++) {
+      var list = grid[x + ':' + y] || [];
+      for (var k = 0; k < list.length; k++) if (pointSegMeters_(p, tail[list[k] - 1], tail[list[k]]) < SPUR_NEAR_M) return true;
+    }
+    return false;
+  };
+  var shared = 0, miss = 0;
+  acc = 0;
+  for (var h = 1; h < head.length && acc < 40000; h++) {
+    var p = head[h - 1], q = head[h], len = metersBetween_(p, q);
+    acc += len;
+    if (near(p) && near(q) && near([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2])) { shared += len; miss = 0; }
+    else { miss += len; if (shared > 0 && miss > 2000) break; }   // past the shared stretch
+  }
+  return shared / 1000;
+}
+// Runs the route-sheet plan; skips the exit stop when it is an out-and-back detour. → { route, points, free, skipped }
+function planSkippingSpur_(points, free, exitStop) {
+  var route = directionsPlan_(points, free);
+  if (!route || !(exitStop > 0 && exitStop < points.length - 1) || !route.legs || route.legs.length !== points.length - 1) {
+    return { route: route, points: points, free: free, skipped: null };
+  }
+  var km = spurKm_(route.legs[exitStop - 1], route.legs[exitStop]);
+  if (km < SPUR_MIN_KM) return { route: route, points: points, free: free, skipped: null };
+  var k = exitStop;
+  var pts2 = points.slice(0, k).concat(points.slice(k + 1));
+  var free2 = function (i) { return i < k - 1 ? free(i) : (i === k - 1 ? false : free(i + 1)); };   // toll roads up to the address
+  var again = directionsPlan_(pts2, free2);
+  if (!again) return { route: route, points: points, free: free, skipped: null };
+  return { route: again, points: pts2, free: free2,
+           skipped: { stop: String(points[k]), oneWayKm: Math.round(km * 10) / 10 } };
 }
 
 // Prohibited roads Google's route uses (Skyway is checked separately by skywayUse_, ferries by the maneuver)
@@ -2518,6 +2606,35 @@ function prohibitedUsed_(route) {
     });
   });
   return hits;
+}
+
+// RUN THIS from the Apps Script editor (select checkRouteStops, then Run) to see where Google Maps puts each route stop
+// typed as a name. Stops it can only place at a town, district or barangay (not at the exit or road itself) are listed:
+// replace those with the exit's location as "lat, lng" in the route sheet.
+function checkRouteStops() {
+  var db = routeDb_(), seen = {}, vague = [], ok = 0;
+  Object.keys(db.routes).forEach(function (id) {
+    var r = db.routes[id];
+    r.stops.forEach(function (stop, i) {
+      if (/^\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*$/.test(stop)) return;   // already "lat, lng"
+      var g = seen[stop];
+      if (!g) {
+        try {
+          var res = Maps.newGeocoder().setRegion('ph').geocode(stop);
+          var top = res && res.results && res.results[0];
+          g = top ? { types: top.types || [], address: top.formatted_address, at: top.geometry.location.lat.toFixed(5) + ', ' + top.geometry.location.lng.toFixed(5), partial: !!top.partial_match } : { types: [], address: 'not found', at: '' };
+        } catch (e) { g = { types: [], address: 'lookup failed: ' + e.message, at: '' }; }
+        seen[stop] = g;
+      }
+      var area = g.types.some(function (t) { return /^(locality|sublocality.*|administrative_area.*|neighborhood|political|colloquial_area|postal_code)$/.test(t); })
+        && !g.types.some(function (t) { return /^(route|street_address|intersection|establishment|point_of_interest|premise|transit_station|parking)$/.test(t); });
+      if (!g.at || area || g.partial) vague.push(id + ' stop ' + (i + 1) + (r.exit === i + 1 ? ' (exit)' : '') + ': "' + stop + '" → ' + g.address + (g.at ? ' (' + g.at + ', ' + g.types.join('/') + ')' : '') + (g.partial ? ' [partial match]' : ''));
+      else ok++;
+    });
+  });
+  Logger.log(ok + ' stops are placed on a road or place. ' + vague.length + ' are only a town/area or not found' + (vague.length ? ':' : '.'));
+  vague.forEach(function (v) { Logger.log(v); });
+  return vague;
 }
 
 // RUN THIS from the Apps Script editor to create and check the routing sheets (select testRouteDb, then Run).
@@ -2811,12 +2928,16 @@ function getTruckRoute_(source, destination, via, dir, tollFree) {
   via = via || [];
   var points = [source].concat(via, [destination]);
   var freeFn = tollFree && (tollFree.free || function (i) { return i >= tollFree.from; });
-  var raw = tollFree && tollFree.always
-    ? [directionsPlan_(points, freeFn)]
-    : directions_(source, destination, via, via.length === 0);
+  var skipped = null;
+  var raw;
+  if (tollFree && tollFree.always) {
+    var plan = planSkippingSpur_(points, freeFn, tollFree.exitStop || 0);
+    if (plan.skipped) { skipped = plan.skipped; points = plan.points; freeFn = plan.free; via = points.slice(1, -1); }
+    raw = [plan.route];
+  } else raw = directions_(source, destination, via, via.length === 0);
   var routes = raw.filter(Boolean).map(routeInfo_).filter(Boolean);
   if (!routes.length) return null;
-  routes.forEach(function (r) { r.viaUsed = via; });
+  routes.forEach(function (r) { r.viaUsed = via; r.stopSkipped = skipped; });
   var googleFirst = routes[0];
   var best = pickTruck_(routes);
   if (best && truckOk_(best)) {
@@ -2853,6 +2974,7 @@ function getTruckRoute_(source, destination, via, dir, tollFree) {
       d.truckCheck = tries[t].check;
       d.viaUsed = tries[t].points.slice(1, -1);
       d.detour = tries[t].label;
+      d.stopSkipped = skipped;
       return d;
     }
   }

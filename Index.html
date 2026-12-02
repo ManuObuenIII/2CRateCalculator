@@ -2452,6 +2452,9 @@
       if (r.routeId) {
         h = '<div class="route-map-cap">Truck route <b>' + esc(r.routeId) + '</b> · ' + esc(r.routeName || '')
           + (r.routeRoads ? ': ' + esc(r.routeRoads) : '') + (r.routeCont ? ', then ' + esc(r.routeCont) : '') + '.</div>' + h;
+        if (r.routeStopSkipped) h += '<div class="note warn-note">Stop "' + esc(r.routeStopSkipped.stop) + '" of route ' + esc(r.routeId)
+          + ' was skipped: Google Maps put it ' + num(r.routeStopSkipped.oneWayKm, 1) + ' km off the road, so the trailer would have driven there and back. '
+          + 'The map and distance leave that detour out. Fix the stop in the ' + esc(r.routeSheet || 'route') + ' sheet: type the exit\'s location as "lat, lng".</div>';
         if (r.routeStatus && r.routeStatus !== 'Approved') h += '<div class="note warn-note">Route ' + esc(r.routeId)
           + ' is proposed and not yet approved by Operations. Confirm it before sending the quotation.</div>';
       }
@@ -2684,6 +2687,8 @@
       var dirName = ({ metro: 'Metro Manila', north: 'Northbound', south: 'Southbound' })[r.tollDirection] || '';
       var routeTxt = [dirName, r.routeVia ? 'via ' + esc(r.routeVia) : ''].filter(Boolean).join(' · ');
       if (routeTxt) rows.push(['Route', routeTxt]);
+      if (r.routeStopSkipped) rows.push(['Route stop skipped', esc(r.routeStopSkipped.stop) + ': ' + num(r.routeStopSkipped.oneWayKm, 1)
+        + ' km off the road and back, so it was left out. Fix it in the ' + esc(r.routeSheet || 'route') + ' sheet ("lat, lng").']);
       var check = ({ clear: 'Stays off EDSA', alternative: 'Shortest route off EDSA (Google\'s fastest used EDSA)',
                      detour: 'Sent via ' + esc(r.truckDetour || '') + ' to stay off EDSA',
                      edsa: '<b>Uses EDSA</b>: confirm the trailer route' })[r.truckCheck];
