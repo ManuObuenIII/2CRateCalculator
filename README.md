@@ -107,6 +107,30 @@ who is using an Execute-as-me app, so:
   from Settings → Brokerage portal link), not to the GitHub pages: those stop at a "tap to open" screen on iPhones and
   in-app browsers, and don't load on networks that can't reach github.io.
 
+## Proposal emails from the team member's own Gmail (2C Mailer)
+
+The app runs as the owner, so on its own it can only send from the owner's account. `mailer/` is a second, small Apps
+Script project, **2C Mailer**, that runs as the person using it and can only send email: team members' proposal emails
+go out from their own Gmail through it, while the 2C sheets and Drive files stay private (team members need no access).
+
+How it works: Send email in the app builds the message and the client PDF and keeps it as a one-time job (a private file
+in the owner's Drive, under a random key, for 15 minutes) and opens the Mailer in a small window. The Mailer reads the
+job from the app (`…/exec?mailjob=key`), sends it with `MailApp` as the person, and reports back
+(`?mailjob_done=key`); the app then marks the proposal emailed, with "(from …)" in the Emailed column. If the window is
+signed in to a different Google account than the team sign-in, the Mailer asks before sending from it. Without a Mailer
+link in Settings, emails go out from the owner's account with replies to the team member, as before.
+
+Set up once (owner):
+1. script.google.com → **New project** "2C Mailer". Paste `mailer/Mailer.gs` as Code.gs, add an HTML file **MailerPage**
+   with `mailer/MailerPage.html`, and replace its `appsscript.json` with `mailer/appsscript.json`
+   (Project Settings → Show "appsscript.json"). Check `APP_URL` in Mailer.gs is the app's …/exec link.
+2. **Deploy → New deployment → Web app**: Execute as **User accessing the web app**, Who has access **Anyone with
+   Google account**. Copy the …/exec link.
+3. In the 2C Calculator: **Settings → Team → 2C Mailer link**, paste it, Save settings.
+
+The first time each person sends, Google asks them to allow 2C Mailer to send email as them (an unverified-app screen:
+Advanced → Go to 2C Mailer). Gmail's limit is about 100 recipients a day per gmail.com account.
+
 ## App version and "What's new"
 
 `APP_VERSION` and `RELEASE_NOTES` at the top of `Code.gs`. Raise the version with every release and add notes for the

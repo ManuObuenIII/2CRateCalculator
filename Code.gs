@@ -12,8 +12,12 @@ var ORIGIN_LABEL = 'Manila Port';
 // ---------- App version and "What's new" ----------
 // Raise APP_VERSION with every release. Open pages check it every few minutes and offer "Update now" when it changes.
 // Each release has notes for the 2C team and for brokerages; each account sees only its own.
-var APP_VERSION = '2026.12.02';
+var APP_VERSION = '2026.12.05';
 var RELEASE_NOTES = [
+  { v: '2026.12.05', date: '2026-12-05',
+    team: ['Proposal emails now go out from your own Gmail: a small 2C Mailer window opens when you press Send email (the first time, allow it to send email as you).',
+           'The Emailed record on a proposal shows who sent it.'],
+    broker: [] },
   { v: '2026.12.02', date: '2026-12-02',
     team: ['Route N03-BAMBAN (Capas, Bamban): leaves SCTEX at the New Clark City exit and no longer drives into New Clark City and back.',
            'If a route\'s exit stop would send the trailer off the road and back, it is skipped and the cost sheet says which stop to fix.'],
@@ -237,6 +241,7 @@ var SETTING_DEFS = [
   ['team_emails', 'Team (Google accounts that use the app)', '', 'textarea', 'One email per line. Press "Share with team" to give them access to the spreadsheets and Drive folders'],
   ['portal_admin_pct', 'Brokerage portal: admin %', 5, 'number', 'Used for proposals a brokerage generates in the portal'],
   ['portal_net_pct', 'Brokerage portal: target net income %', 20, 'number', 'Used for proposals a brokerage generates in the portal'],
+  ['mailer_url', '2C Mailer link', '', 'text', 'The …/exec link of the 2C Mailer web app. When set, team members\' proposal emails go out from their own Gmail'],
   ['team_app_url', 'Team app link', 'https://manuobueniii.github.io/2CRateCalculator/', 'text', 'The link team members open. Sent in their team sign-in email'],
   ['erp_api_url', 'ERP API address', '', 'text', 'The https:// address the ERP developer gives you. Saved proposals are posted there as JSON'],
   ['portal_url', 'Brokerage portal link', 'https://script.google.com/macros/s/AKfycbwayUIlMOZnLgQ7H-FiThryPfalQtvMfg-D3LUywyMduXx1y00i7pXtSf1e4goPojx_/exec', 'text', 'The portal deployment\'s web app URL. Included in the sign-in email sent to new portal users']
@@ -370,6 +375,9 @@ function saveSettings(values) {
 //   Brokerage portal – Execute as: Me, Who has access: Anyone. Brokerages sign in with an access code
 //                    (set per brokerage in Brokerages & clients) and can only generate the client proposal.
 function doGet(e) {
+  // The 2C Mailer (see MAILER) reads and reports one-time email jobs here
+  if (e && e.parameter && e.parameter.mailjob) return mailJobOut_(e.parameter);
+  if (e && e.parameter && e.parameter.mailjob_done) return mailJobDone_(e.parameter);
   var t = HtmlService.createTemplateFromFile('Index');
   // ?portal=broker (the GitHub brokerage page adds it): always the brokerage view, even for the owner's own browser
   var portalPage = !!(e && e.parameter && e.parameter.portal === 'broker');
@@ -3419,7 +3427,19 @@ function renderProposalPdf(htmlContent, opts) {
 // if that copy can't be read, a fresh PDF is made from clientHtml.
 function emailProposal(req) {
   teamOnly_();
-  req = req || {};
+  var m = buildProposalMail_(req || {});
+  // A team member signed in on the shared link sends from their own Gmail, through the 2C Mailer (see MAILER)
+  var mailer = mailerUrl_();
+  if (mailer && TEAM_USER_) {
+    var token = newMailJob_(m, TEAM_USER_);
+    return { job: token, mailer: mailer + '?job=' + token, sender: TEAM_USER_ };
+  }
+  MailApp.sendEmail(m.mail);
+  return recordEmailed_(m.id, m.to, '');
+}
+
+// The proposal email: message, the client PDF (from Drive, or made now) and the logo. → { mail, id, to }
+function buildProposalMail_(req) {
   var to = cleanEmails_(req.to);
   if (!to.length) throw new Error('Enter the email address to send to.');
   var cc = cleanEmails_(req.cc);
@@ -3458,15 +3478,20 @@ function emailProposal(req) {
   if (req.copyMe) { var me = TEAM_USER_ || Session.getEffectiveUser().getEmail(); if (me) mail.bcc = me; }
   if (TEAM_USER_) mail.replyTo = TEAM_USER_;   // sent from the owner's account on the shared link: replies go to the team member
   if (logo) mail.inlineImages = { logo: logo };
-  MailApp.sendEmail(mail);
+  return { mail: mail, id: id, to: to };
+}
 
+// After sending: "Emailed" on the proposal (with who sent it, when not the owner), and a Draft becomes Sent
+function recordEmailed_(id, to, from) {
+  var sheet = getProposalSheet_();
+  var rowNum = proposalRow_(sheet, id);
   var when = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
   var status = '';
   if (rowNum) {
     ensureProposalHeaders_(sheet);
     var cell = sheet.getRange(rowNum, COL_EMAILED);
     var prev = String(cell.getValue() || '');
-    cell.setValue((prev ? prev + '\n' : '') + when + ' to ' + to.join(', '));
+    cell.setValue((prev ? prev + '\n' : '') + when + ' to ' + to.join(', ') + (from ? ' (from ' + from + ')' : ''));
     // A Draft that has been emailed is now Sent (Accepted / Declined are left alone)
     status = String(sheet.getRange(rowNum, COL_STATUS).getValue() || 'Draft');
     if (status === 'Draft' || status === 'Expired' || STATUSES.indexOf(status) < 0) {
@@ -3474,7 +3499,109 @@ function emailProposal(req) {
       sheet.getRange(rowNum, COL_STATUS, 1, 2).setValues([[status, stamp_()]]);
     }
   }
-  return { to: to.join(', '), at: when, status: status };
+  return { to: to.join(', '), at: when, status: status, from: from || '' };
+}
+
+// ================= MAILER: proposal emails from the team member's own Gmail =================
+// The app runs as the owner, so it can only send from the owner's account. The 2C Mailer is a separate small Apps
+// Script web app that runs as the person using it and can only send email (mailer/ in the repo). With its link in
+// Settings → Team → 2C Mailer link, a team member's proposal email becomes a one-time job: the app builds the message
+// and PDF and keeps it (private, in the owner's Drive) for MAILJOB_MINUTES under a random key; the page opens the
+// Mailer, which reads the job from this app (?mailjob=key), sends it from the person's Gmail and reports back
+// (?mailjob_done=key); then the proposal is marked emailed. The Mailer never has access to the 2C sheets or files.
+var MAILJOB_MINUTES = 15;
+function mailerUrl_() {
+  var u = String(settings_().mailer_url || '').trim();
+  return /^https:\/\/script\.google\.com\/(a\/[^\/]+\/)?macros\/s\/[-\w]+\/exec$/.test(u) ? u : '';
+}
+// Called when the email window opens: who the email will come from
+function mailerMode() {
+  teamOnly_();
+  var gmail = !!(mailerUrl_() && TEAM_USER_);
+  return { gmail: gmail, sender: gmail ? TEAM_USER_ : String(Session.getEffectiveUser().getEmail() || '') };
+}
+function mailJobFolder_() {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('mailjob_folder');
+  if (id) { try { var f = DriveApp.getFolderById(id); if (!f.isTrashed()) return f; } catch (e) { /* make a new one */ } }
+  var folder = DriveApp.createFolder('2C Mailer jobs (temporary, private)');
+  props.setProperty('mailjob_folder', folder.getId());
+  return folder;
+}
+function mailJobState_(token, state) {
+  var cache = CacheService.getScriptCache();
+  if (state) { cache.put('mjs_' + token, JSON.stringify(state), 21600); return state; }
+  try { return JSON.parse(cache.get('mjs_' + token) || 'null'); } catch (e) { return null; }
+}
+function newMailJob_(m, sender) {
+  var folder = mailJobFolder_();
+  // jobs left over (never sent) go after an hour
+  var old = Date.now() - 3600 * 1000, files = folder.getFiles();
+  while (files.hasNext()) { var f = files.next(); if (f.getDateCreated().getTime() < old) { try { f.setTrashed(true); } catch (e) { /* fine */ } } }
+  var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  var enc = function (b) { return { name: b.getName() || 'file', mimeType: b.getContentType(), b64: Utilities.base64Encode(b.getBytes()) }; };
+  var mail = m.mail;
+  var job = {
+    sender: normEmail_(sender), id: m.id, created: Date.now(), expires: Date.now() + MAILJOB_MINUTES * 60000,
+    mail: { to: mail.to, cc: mail.cc || '', subject: mail.subject, body: mail.body, htmlBody: mail.htmlBody, name: mail.name,
+            attachments: (mail.attachments || []).map(enc),
+            inline: mail.inlineImages ? { logo: enc(mail.inlineImages.logo) } : null }
+  };
+  var file = folder.createFile('mailjob-' + token.slice(0, 8) + '.json', JSON.stringify(job), MimeType.PLAIN_TEXT);
+  CacheService.getScriptCache().put('mj_' + token, file.getId(), MAILJOB_MINUTES * 60);
+  mailJobState_(token, { state: 'waiting', id: m.id, sender: job.sender });
+  return token;
+}
+function mailJobFile_(token) {
+  token = String(token || '').replace(/[^a-f0-9]/g, '');
+  if (token.length !== 64) return null;
+  var fileId = CacheService.getScriptCache().get('mj_' + token);
+  if (!fileId) return null;
+  try { var f = DriveApp.getFileById(fileId); return f.isTrashed() ? null : { token: token, file: f, job: JSON.parse(f.getBlob().getDataAsString()) }; }
+  catch (e) { return null; }
+}
+function jsonOut_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+// ?mailjob=key (&peek=1 to see who, to whom and what, without taking it) — called by the 2C Mailer
+function mailJobOut_(p) {
+  var j = mailJobFile_(p.mailjob);
+  if (!j || Date.now() > j.job.expires) return jsonOut_({ ok: false, error: 'This email has expired or was already sent. Send it again from the 2C Calculator.' });
+  var st = mailJobState_(j.token) || { state: 'waiting' };
+  var m = j.job.mail;
+  var summary = { ok: true, id: j.job.id, sender: j.job.sender, to: m.to, cc: m.cc, subject: m.subject,
+                  files: m.attachments.map(function (a) { return a.name; }), state: st.state };
+  if (p.peek) return jsonOut_(summary);
+  if (st.state === 'sending' || st.state === 'sent') return jsonOut_({ ok: false, error: 'This email is already being sent or was sent.' });
+  mailJobState_(j.token, { state: 'sending', id: j.job.id, sender: j.job.sender, by: normEmail_(p.as || '') });
+  summary.mail = m;
+  return jsonOut_(summary);
+}
+// ?mailjob_done=key&from=… (or &error=…) — the Mailer reports back
+function mailJobDone_(p) {
+  var j = mailJobFile_(p.mailjob_done);
+  if (!j) return jsonOut_({ ok: false, error: 'Unknown or expired email.' });
+  var st = mailJobState_(j.token) || {};
+  if (st.state === 'sent') return jsonOut_({ ok: true, already: true });
+  if (p.error) {
+    mailJobState_(j.token, { state: 'failed', id: j.job.id, sender: j.job.sender, error: String(p.error).slice(0, 300) });
+    return jsonOut_({ ok: true });
+  }
+  var from = normEmail_(p.from || '') || j.job.sender;
+  var to = String(j.job.mail.to || '').split(',').concat(String(j.job.mail.cc || '').split(',')).filter(Boolean);
+  var res = recordEmailed_(j.job.id, String(j.job.mail.to || '').split(',').filter(Boolean), from);
+  res.cc = j.job.mail.cc || '';
+  mailJobState_(j.token, { state: 'sent', id: j.job.id, sender: j.job.sender, result: res, recipients: to.length });
+  try { j.file.setTrashed(true); } catch (e) { /* fine */ }
+  CacheService.getScriptCache().remove('mj_' + j.token);
+  return jsonOut_({ ok: true });
+}
+// The page waits on this after opening the Mailer
+function mailJobStatus(token) {
+  teamOnly_();
+  token = String(token || '').replace(/[^a-f0-9]/g, '');
+  var st = mailJobState_(token);
+  if (!st) return { state: 'expired' };
+  if (TEAM_USER_ && st.sender && st.sender !== normEmail_(TEAM_USER_)) return { state: 'expired' };
+  return st;
 }
 
 // "a@x.com, b@y.com" → ['a@x.com', 'b@y.com']; a bad address stops the send with a clear message

@@ -1901,7 +1901,7 @@
     <div class="modal-bg" onclick="closeEmail()"></div>
     <div class="modal-panel glass">
       <h3 id="emTitle">Email the proposal</h3>
-      <p class="modal-sub">Sent from your own Google account, with the client proposal PDF attached. The internal cost sheet is never sent.</p>
+      <p class="modal-sub" id="emSub">Sent with the client proposal PDF attached. The internal cost sheet is never sent.</p>
       <div class="attach-box">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.5 3.5 0 0 1 5 5l-9 9a1.5 1.5 0 0 1-2.1-2.1l8.3-8.3"/></svg>
         <span id="emAttach"></span>
@@ -1927,7 +1927,8 @@
         <div class="hint">The CEO sign-off (Alvin Liu, Chief Executive Officer, 2C Trucking) is added under the message.</div>
       </div>
       <div class="form-group">
-        <div class="check-list"><label class="check"><input type="checkbox" id="emCopy" checked><span>Send me a copy</span></label></div>
+        <div class="check-list" id="emCopyRow"><label class="check"><input type="checkbox" id="emCopy" checked><span>Send me a copy</span></label></div>
+        <div class="hint" id="emMailerHint" hidden></div>
       </div>
       <div class="form-actions">
         <button type="button" class="btn-glass" onclick="closeEmail()">Cancel</button>
@@ -4974,6 +4975,9 @@
         + (kinds.length ? ', including the ' + kinds.map(enclosureLabel).join(' and ') : '')
         + (rec.pdfClientUrl ? ' (the copy saved in Google Drive).' : '.');
       idle(document.getElementById('emSend'), 'Send email');
+      emailModeShow(EMAIL_MODE);
+      gsr().withSuccessHandler(function (m) { EMAIL_MODE = m; emailModeShow(m); })
+        .withFailureHandler(function () { /* older server: sends as before */ }).mailerMode();
       document.getElementById('emailModal').hidden = false;
       document.body.style.overflow = 'hidden';
       setTimeout(function () {
@@ -4987,6 +4991,61 @@
     function closeEmail() {
       document.getElementById('emailModal').hidden = true;
       document.body.style.overflow = '';
+      if (MAIL_POLL) { clearTimeout(MAIL_POLL); MAIL_POLL = null; }
+    }
+
+    // ---------- Sending from the team member's own Gmail (the 2C Mailer) ----------
+    // { gmail: true, sender } when the email goes out from the signed-in team member's Gmail through the 2C Mailer
+    var EMAIL_MODE = null, MAIL_POLL = null;
+    function emailModeShow(m) {
+      var gmail = !!(m && m.gmail);
+      document.getElementById('emSub').innerHTML = (gmail
+        ? 'Sent from your Gmail, <b>' + esc(m.sender) + '</b>, with the client proposal PDF attached. A small 2C Mailer window opens to send it.'
+        : 'Sent' + (m && m.sender ? ' from <b>' + esc(m.sender) + '</b>' : '') + ' with the client proposal PDF attached.')
+        + ' The internal cost sheet is never sent.';
+      document.getElementById('emCopyRow').hidden = gmail;
+      var hint = document.getElementById('emMailerHint');
+      hint.hidden = !gmail;
+      hint.innerText = gmail ? 'Your copy will be in your Gmail Sent folder. The first time, Google asks you to allow the 2C Mailer to send email as you.' : '';
+    }
+    function mailerWindowNote(w) {
+      try {
+        w.document.write('<!DOCTYPE html><title>2C Mailer</title><body style="margin:0;background:#F7F1F0;font:15px Helvetica,Arial,sans-serif;color:#17191D">'
+          + '<div style="max-width:520px;margin:24px auto;background:#fff;border-radius:16px;border-top:4px solid #D93126;padding:22px">'
+          + '<div style="font-weight:700;color:#D93126">2C Trucking</div><p>Preparing the proposal email…</p></div></body>');
+      } catch (e) { /* the Mailer page replaces it anyway */ }
+    }
+    // Waits for the Mailer to report back, then updates the proposal as sent
+    function waitForMailer(token, w, btn, onSent) {
+      var started = Date.now(), closedAt = 0;
+      var tick = function () {
+        gsr().withSuccessHandler(function (st) {
+          st = st || {};
+          if (st.state === 'sent') {
+            MAIL_POLL = null;
+            try { if (w && !w.closed) setTimeout(function () { try { w.close(); } catch (e) {} }, 1500); } catch (e) {}
+            onSent(st.result || {});
+            return;
+          }
+          if (st.state === 'failed') {
+            MAIL_POLL = null;
+            idle(btn, 'Send email');
+            toastError("Gmail didn't send it: " + (st.error || 'unknown error') + ' Try again from the 2C Mailer window, or press Send email again.');
+            return;
+          }
+          var closed = false;
+          try { closed = !!(w && w.closed); } catch (e) { closed = false; }
+          if (closed && !closedAt) closedAt = Date.now();
+          if ((closedAt && Date.now() - closedAt > 8000 && st.state === 'waiting') || Date.now() - started > 15 * 60000 || st.state === 'expired') {
+            MAIL_POLL = null;
+            idle(btn, 'Send email');
+            toastError('The email was not sent' + (closedAt ? ': the 2C Mailer window was closed first.' : '.') + ' Press Send email to try again.');
+            return;
+          }
+          MAIL_POLL = setTimeout(tick, 2500);
+        }).withFailureHandler(function () { MAIL_POLL = setTimeout(tick, 5000); }).mailJobStatus(token);
+      };
+      MAIL_POLL = setTimeout(tick, 2500);
     }
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && !document.getElementById('emailModal').hidden) closeEmail();
@@ -5006,24 +5065,44 @@
       if (!subject) { toastError('Enter a subject.'); return; }
       var btn = document.getElementById('emSend');
       busy(btn, 'Sending…');
-      gsr()
-        .withSuccessHandler(function (res) {
+      // From the team member's own Gmail: open the 2C Mailer window now (a window opened later would be blocked)
+      var mw = null;
+      if (EMAIL_MODE && EMAIL_MODE.gmail) {
+        try { mw = window.open('', 'twoCMailer', 'width=560,height=700'); } catch (e) { mw = null; }
+        if (mw) mailerWindowNote(mw);
+      }
+      var sent = function (res) {
           rec.emailedTo = res.to;
           rec.emailedAt = res.at;
           if (res.status) { rec.status = res.status; rec.statusChanged = res.at; }
-          rec.emailed = (rec.emailed ? rec.emailed + '\n' : '') + res.at + ' to ' + res.to;
+          rec.emailed = (rec.emailed ? rec.emailed + '\n' : '') + res.at + ' to ' + res.to + (res.from ? ' (from ' + res.from + ')' : '');
           var li = savedList.filter(function (p) { return p.id === rec.proposalId; })[0];
           if (li) { li.status = rec.status; li.emailed = rec.emailed; renderSavedSummary(); renderSavedList(); }
           if (emailKey === 'saved') renderStatusBar();
           doneBtn(btn, 'Sent', true);
-          toast('Proposal ' + rec.proposalId + ' emailed to ' + res.to + '.', 'ok');
+          toast('Proposal ' + rec.proposalId + ' emailed to ' + res.to + (res.from ? ' from ' + res.from : '') + '.', 'ok');
           if (emailKey === 'calc') {
             document.getElementById('saveHint').innerText = 'Emailed to ' + res.to + ' on ' + res.at + '. Both PDFs are in the 2C Trailer Proposals folder in Google Drive.';
           }
           savedLoaded = false;   // the Proposals tab will show it as emailed
           setTimeout(closeEmail, 900);
+      };
+      gsr()
+        .withSuccessHandler(function (res) {
+          if (!res.job) { try { if (mw) mw.close(); } catch (e) {} return sent(res); }
+          busy(btn, 'Sending from your Gmail…');
+          var opened = false;
+          try { if (mw && !mw.closed) { mw.location.href = res.mailer; opened = true; } } catch (e) { opened = false; }
+          if (!opened) {
+            // the browser blocked the window: a link the person can press opens it
+            var hint = document.getElementById('emMailerHint');
+            hint.hidden = false;
+            hint.innerHTML = 'Your browser blocked the 2C Mailer window. <a href="' + esc(res.mailer) + '" target="_blank" rel="noopener"><b>Open the 2C Mailer to send it</b></a>.';
+          }
+          waitForMailer(res.job, mw, btn, sent);
         })
         .withFailureHandler(function (error) {
+          try { if (mw) mw.close(); } catch (e) {}
           toastError("Couldn't send the email: " + error.message);
           idle(btn, 'Send email');
         })
@@ -5711,7 +5790,7 @@
       ['Trip cost (internal)', ['maint_fixed', 'maint_per_km', 'yard_km', 'yard_km_per_liter', 'yard_toll']],
       ['Proposals', ['validity_days', 'terms']],
       ['Google Drive (optional)', ['proposal_folder_id', 'agreements_folder_id']],
-      ['Team', ['team_emails', 'team_app_url']],
+      ['Team', ['team_emails', 'team_app_url', 'mailer_url']],
       ['ERP API', ['erp_api_url']]
     ];
     function renderSettings(data) {
