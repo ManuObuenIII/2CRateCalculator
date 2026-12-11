@@ -60,6 +60,10 @@ container tractor-trailer (Class 3). Everything below is edited in the sheets; t
   before it (0.3 km or more) or the route loops through it, the stop is replaced by the point where the detour started
   and the route is found again (kept only if it comes out shorter). The cost sheet names the stop to fix.
   Run `checkRouteStops` from the editor to list the stops Google can only place at a town or area.
+- `checkRouteDetours` (run from the editor) finds every route on Google Maps to one place it serves and lists, in the
+  **Route Check** tab, each stop that makes a loop or dead end and the location on the road to use instead. It stops
+  itself before Apps Script's 6-minute limit and carries on the next time it is run. `applyRouteCheck` then writes those
+  locations into the route sheets (rows with Apply = Yes, only where the stop still reads the same).
 
 ## How the rate is computed
 

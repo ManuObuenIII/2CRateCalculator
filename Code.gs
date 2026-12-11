@@ -12,8 +12,11 @@ var ORIGIN_LABEL = 'Manila Port';
 // ---------- App version and "What's new" ----------
 // Raise APP_VERSION with every release. Open pages check it every few minutes and offer "Update now" when it changes.
 // Each release has notes for the 2C team and for brokerages; each account sees only its own.
-var APP_VERSION = '2026.12.11.2';
+var APP_VERSION = '2026.12.11.3';
 var RELEASE_NOTES = [
+  { v: '2026.12.11.3', date: '2026-12-11',
+    team: ['New check for the route sheets: checkRouteDetours (run from the Apps Script editor) tests every route and lists stops that cause loops or dead ends in a Route Check tab; applyRouteCheck puts the corrected locations into the route sheets.'],
+    broker: [] },
   { v: '2026.12.11.2', date: '2026-12-11',
     team: ['Routes no longer loop around a block or drive to a stop and back (seen at Karuhatan, Navotas and New Clark City): the trailer passes the stop on the road it is already on. The cost sheet names the stop so it can be fixed in the route sheet.'],
     broker: ['Some routes are shorter: loops and dead ends at route stops are taken out.'] },
@@ -2663,6 +2666,121 @@ function prohibitedUsed_(route) {
     });
   });
   return hits;
+}
+
+// ---------- Check every route for loops and dead ends at its stops ----------
+// RUN THIS from the Apps Script editor (select checkRouteDetours, then Run). It finds each route on Google Maps to one
+// place the route serves, and lists in the "Route Check" tab (rates spreadsheet) every stop that makes the trailer loop
+// or drive there and back, with the location on the road to use instead. Apps Script stops a run after 6 minutes: it
+// stops itself before that and carries on where it left off the next time you press Run (the log says when it is done).
+// Then look at the tab and run applyRouteCheck to put those locations into the route sheets.
+var ROUTE_CHECK_TAB = 'Route Check';
+var ROUTE_CHECK_HEAD = ['Route ID', 'Route sheet', 'Result', 'Stop #', 'Stop as typed', 'Detour (km)', 'Use this location instead',
+                        'Apply (Yes/No)', 'Tested with', 'Checked'];
+function routeCheckSheet_(fresh) {
+  var ss = dmSs_();
+  var sh = ss.getSheetByName(ROUTE_CHECK_TAB);
+  if (!sh) sh = ss.insertSheet(ROUTE_CHECK_TAB);
+  if (fresh) {
+    sh.clear();
+    sh.getRange(1, 1, 1, ROUTE_CHECK_HEAD.length).setValues([ROUTE_CHECK_HEAD]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+// One place each route serves (a municipality assigned to it, or any municipality of a province that uses it)
+function routeTestPlaces_(db) {
+  var d = getPlacesData_(), provName = {}, cityOf = {}, firstCity = {};
+  d.p.forEach(function (p) { provName[p[0]] = p[1]; });
+  d.c.forEach(function (c) { cityOf[c[0]] = c; if (!firstCity[c[2]]) firstCity[c[2]] = c; });
+  var place = function (c) { return c ? c[1] + ', ' + (provName[c[2]] || '') + ', Philippines' : ''; };
+  var out = {};
+  Object.keys(db.city).forEach(function (code) {
+    var r = db.city[code];
+    [r.r].concat(r.a || []).forEach(function (id) { if (id && !out[id] && cityOf[code] && r.c !== 'Not Served') out[id] = place(cityOf[code]); });
+  });
+  Object.keys(db.prov).forEach(function (key) {
+    var r = db.prov[key];
+    [r.r].concat(r.a || []).forEach(function (id) { if (id && !out[id] && r.c !== 'Not Served') out[id] = place(firstCity[key]); });
+  });
+  return out;
+}
+function checkRouteDetours() {
+  var started = Date.now(), BUDGET = 4.5 * 60 * 1000;
+  var props = PropertiesService.getScriptProperties();
+  var db = routeDb_();
+  var ids = Object.keys(db.routes).sort();
+  var next = Number(props.getProperty('routecheck_next') || 0);
+  if (!(next > 0 && next < ids.length)) next = 0;
+  var sh = routeCheckSheet_(next === 0);
+  var places = routeTestPlaces_(db);
+  var when = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
+  var flagged = 0;
+  for (var n = next; n < ids.length; n++) {
+    if (Date.now() - started > BUDGET) {
+      props.setProperty('routecheck_next', String(n));
+      Logger.log('Checked ' + n + ' of ' + ids.length + ' routes. Press Run again to continue.');
+      return;
+    }
+    var r = db.routes[ids[n]], dest = places[r.id], rows = [];
+    if (!dest) rows.push([r.id, r.sheet, 'Not used by any destination (not checked)', '', '', '', '', '', '', when]);
+    else if (r.status === 'Suspended') rows.push([r.id, r.sheet, 'Suspended (not checked)', '', '', '', '', '', dest, when]);
+    else {
+      try {
+        var plan = dbRoutePlan_(r);
+        var points = [ORIGIN].concat(plan.via, [dest]);
+        var res = planWithoutDetours_(points, plan.tollFree.free);
+        if (!res.route) rows.push([r.id, r.sheet, 'Google Maps found no route', '', '', '', '', '', dest, when]);
+        else if (!res.fixes.length) rows.push([r.id, r.sheet, 'OK', '', '', '', '', '', dest, when]);
+        else res.fixes.forEach(function (f) {
+          var k = points.indexOf(f.stop);
+          rows.push([r.id, r.sheet, 'Loop or dead end', k, f.stop, f.km, res.points[k], 'Yes', dest, when]);
+          flagged++;
+        });
+      } catch (e) {
+        if (/too many times|quota|rate limit/i.test(e.message)) {   // Google's daily limit: carry on another day
+          props.setProperty('routecheck_next', String(n));
+          Logger.log('Google Maps says the daily limit is reached after ' + n + ' of ' + ids.length + ' routes. Press Run again tomorrow to continue.');
+          return;
+        }
+        rows.push([r.id, r.sheet, 'Error: ' + e.message, '', '', '', '', '', dest, when]);
+      }
+    }
+    sh.getRange(sh.getLastRow() + 1, 1, rows.length, ROUTE_CHECK_HEAD.length).setValues(rows);
+  }
+  props.deleteProperty('routecheck_next');
+  var all = sh.getLastRow() > 1 ? sh.getRange(2, 3, sh.getLastRow() - 1, 1).getValues() : [];
+  var bad = all.filter(function (x) { return x[0] === 'Loop or dead end'; }).length;
+  Logger.log('Done: ' + ids.length + ' routes checked. ' + bad + ' stop(s) make a loop or dead end: see the "' + ROUTE_CHECK_TAB
+    + '" tab, then run applyRouteCheck to use the suggested locations.');
+}
+// RUN THIS after checkRouteDetours: every "Loop or dead end" row with Apply = Yes replaces that stop in its route sheet
+// with the suggested location (only if the stop still reads the same).
+function applyRouteCheck() {
+  var ss = dmSs_(), sh = ss.getSheetByName(ROUTE_CHECK_TAB);
+  if (!sh || sh.getLastRow() < 2) { Logger.log('Run checkRouteDetours first.'); return; }
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, ROUTE_CHECK_HEAD.length).getValues();
+  var done = 0, skipped = [];
+  rows.forEach(function (x, i) {
+    if (x[2] !== 'Loop or dead end' || !/^y/i.test(String(x[7]))) return;
+    var rs = ss.getSheetByName(String(x[1]));
+    if (!rs) { skipped.push(x[0] + ': sheet ' + x[1] + ' not found'); return; }
+    var ids = rs.getRange(1, 1, rs.getLastRow(), 1).getDisplayValues();
+    for (var j = 1; j < ids.length; j++) {
+      if (String(ids[j][0]).trim().toUpperCase() !== String(x[0]).toUpperCase()) continue;
+      var cell = rs.getRange(j + 1, 6), stops = String(cell.getValue() || '').split('>').map(function (v) { return v.trim(); });
+      var k = Number(x[3]) - 1;   // stop # counts Manila Port as 0
+      if (stops[k] !== String(x[4]).trim()) { skipped.push(x[0] + ' stop ' + x[3] + ': it now reads "' + (stops[k] || '') + '"'); return; }
+      stops[k] = String(x[6]).trim();
+      cell.setValue(stops.join(' > '));
+      sh.getRange(i + 2, 8).setValue('Applied');
+      done++;
+      return;
+    }
+    skipped.push(x[0] + ': route not found in ' + x[1]);
+  });
+  try { CacheService.getScriptCache().removeAll(['routedb_dest_v1', 'routedb_routes_v1']); } catch (e) { /* the app re-reads in 5 minutes */ }
+  Logger.log(done + ' stop(s) replaced.' + (skipped.length ? ' Not changed: ' + skipped.join('; ') : ''));
 }
 
 // RUN THIS from the Apps Script editor (select checkRouteStops, then Run) to see where Google Maps puts each route stop
