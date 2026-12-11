@@ -12,8 +12,11 @@ var ORIGIN_LABEL = 'Manila Port';
 // ---------- App version and "What's new" ----------
 // Raise APP_VERSION with every release. Open pages check it every few minutes and offer "Update now" when it changes.
 // Each release has notes for the 2C team and for brokerages; each account sees only its own.
-var APP_VERSION = '2026.12.11';
+var APP_VERSION = '2026.12.11.2';
 var RELEASE_NOTES = [
+  { v: '2026.12.11.2', date: '2026-12-11',
+    team: ['Routes no longer loop around a block or drive to a stop and back (seen at Karuhatan, Navotas and New Clark City): the trailer passes the stop on the road it is already on. The cost sheet names the stop so it can be fixed in the route sheet.'],
+    broker: ['Some routes are shorter: loops and dead ends at route stops are taken out.'] },
   { v: '2026.12.11', date: '2026-12-11',
     team: ['Adjust to current rates works again: it re-prices every current proposal (it stopped before any proposal had a revision or a dispatch order).',
            'An opened proposal shows its current status, validity and email log.'],
@@ -1089,7 +1092,7 @@ function calculate_(data) {
     routeCont: dbRoute ? dbRoute.cont : '',
     routeStops: dbRoute ? dbRoute.stops : [],
     routeNotes: dbRoute ? dbRoute.notes : '',
-    routeStopSkipped: route && route.stopSkipped ? route.stopSkipped : null,   // { stop, oneWayKm }: exit stop off the road, skipped
+    routeStopFixes: route && route.stopFixes && route.stopFixes.length ? route.stopFixes : null,   // [{ stop, km }]: stops that made a loop or dead end
     routeSheet: dbRoute ? dbRoute.sheet : '',
     destCoverage: cover ? cover.coverage : '',
     destCoverageNote: cover ? (cover.notes || cover.land) : '',
@@ -2509,19 +2512,20 @@ function dbRoutePlan_(route) {
   return {
     via: route.stops.slice(),
     dir: route.dir,
-    // exitStop: the expressway exit (a stop number = its place in [port, stops…, address]); checked for a detour
-    tollFree: { always: true, free: function (i) { return !(tolled && i >= entry && i < exit); },
-                exitStop: tolled && route.exit !== 'D' && exit <= n ? exit : 0 }
+    tollFree: { always: true, free: function (i) { return !(tolled && i >= entry && i < exit); } }
   };
 }
 
-// ---------- Out-and-back detours at a route's exit stop ----------
-// A stop typed as a name ("SCTEX New Clark City Exit, Bamban, Tarlac") can be placed by Google Maps somewhere off the
-// road (there: inside New Clark City), so the truck would drive there and back. When the road after the exit stop runs
-// back along the road before it for SPUR_MIN_KM or more, the stop is skipped: Google then takes the toll roads up to the
-// address and leaves the expressway where it fits. The cost sheet says so, to fix the stop (use "lat, lng").
-var SPUR_MIN_KM = 1;
-var SPUR_NEAR_M = 80;      // the two carriageways of a divided road are within this
+// ---------- Loops and dead-end detours at a route's stops ----------
+// The stops between Manila Port and the address are only there to keep the route on the right roads. One typed as a
+// name ("Karuhatan, Valenzuela City", "C-3 Road, Caloocan", "SCTEX New Clark City Exit") can be placed by Google Maps
+// off the road the trailer is on: inside a barangay, a block away, or across a divided road. Google then drives to it
+// and back, or around a block, to "visit" it. After each route is found, every stop is checked: when the road after
+// it runs back along the road before it (DETOUR_MIN_KM or more), or the route closes a loop through it, the stop is
+// replaced by the point where the detour started (on the road the trailer is already on) and the route is found
+// again. The cost sheet names the stop, so it can be fixed in the route sheet (type its location as "lat, lng").
+var DETOUR_MIN_KM = 0.3;
+var DETOUR_NEAR_M = 60;    // two passes this close are the same road (the two sides of a divided road included)
 function legPoints_(leg) {
   var pts = [];
   ((leg && leg.steps) || []).forEach(function (st) {
@@ -2544,55 +2548,96 @@ function pointSegMeters_(p, a, b) {
   var x = ax + t * dx, y = ay + t * dy;
   return Math.sqrt(x * x + y * y);
 }
-// km at the start of `after` (the leg leaving a stop) that runs back along the end of `before` (the leg reaching it)
-function spurKm_(before, after) {
+function projSeg_(p, a, b) {
+  var kx = Math.cos(p[0] * Math.PI / 180) * 111320, ky = 110574;
+  var ax = (a[1] - p[1]) * kx, ay = (a[0] - p[0]) * ky, bx = (b[1] - p[1]) * kx, by = (b[0] - p[0]) * ky;
+  var dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+  var t = l2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0;
+  var x = ax + t * dx, y = ay + t * dy;
+  return { d: Math.sqrt(x * x + y * y), t: t };
+}
+// The detour a stop causes, from the leg reaching it (before) and the leg leaving it (after).
+// → { km: length of the detour, at: [lat, lng] where it starts } or null
+function detourAt_(before, after) {
   var tail = legPoints_(before), head = legPoints_(after);
-  if (tail.length < 2 || head.length < 2) return 0;
+  if (tail.length < 2 || head.length < 2) return null;
+  var WINDOW = 40000;
+  // the end of `before`, with each point's distance back to the stop
   var acc = 0, i = tail.length - 1;
-  while (i > 0 && acc < 40000) { acc += metersBetween_(tail[i], tail[i - 1]); i--; }
+  while (i > 0 && acc < WINDOW) { acc += metersBetween_(tail[i], tail[i - 1]); i--; }
   tail = tail.slice(i);
-  // tail segments by grid cell (about 550 m), so each check looks at a few segments only
+  var back = new Array(tail.length);
+  back[tail.length - 1] = 0;
+  for (var m = tail.length - 2; m >= 0; m--) back[m] = back[m + 1] + metersBetween_(tail[m], tail[m + 1]);
   var CELL = 0.005, grid = {};
-  var key = function (la, ln) { return Math.floor(la / CELL) + ':' + Math.floor(ln / CELL); };
   for (var j = 1; j < tail.length; j++) {
     var a = tail[j - 1], b = tail[j];
-    var la0 = Math.floor((Math.min(a[0], b[0])) / CELL), la1 = Math.floor((Math.max(a[0], b[0])) / CELL);
-    var ln0 = Math.floor((Math.min(a[1], b[1])) / CELL), ln1 = Math.floor((Math.max(a[1], b[1])) / CELL);
-    for (var x = la0; x <= la1; x++) for (var y = ln0; y <= ln1; y++) (grid[x + ':' + y] = grid[x + ':' + y] || []).push(j);
+    for (var x = Math.floor(Math.min(a[0], b[0]) / CELL); x <= Math.floor(Math.max(a[0], b[0]) / CELL); x++) {
+      for (var y = Math.floor(Math.min(a[1], b[1]) / CELL); y <= Math.floor(Math.max(a[1], b[1]) / CELL); y++) (grid[x + ':' + y] = grid[x + ':' + y] || []).push(j);
+    }
   }
-  var near = function (p) {
-    var cx = Math.floor(p[0] / CELL), cy = Math.floor(p[1] / CELL);
+  // nearest place on `before` to p: { d metres, back: its distance back to the stop }
+  var nearest = function (p) {
+    var best = null, cx = Math.floor(p[0] / CELL), cy = Math.floor(p[1] / CELL);
     for (var x = cx - 1; x <= cx + 1; x++) for (var y = cy - 1; y <= cy + 1; y++) {
       var list = grid[x + ':' + y] || [];
-      for (var k = 0; k < list.length; k++) if (pointSegMeters_(p, tail[list[k] - 1], tail[list[k]]) < SPUR_NEAR_M) return true;
+      for (var k = 0; k < list.length; k++) {
+        var s = list[k], pr = projSeg_(p, tail[s - 1], tail[s]);
+        if (!best || pr.d < best.d) best = { d: pr.d, back: back[s - 1] - pr.t * (back[s - 1] - back[s]) };
+      }
     }
-    return false;
+    return best;
   };
-  var shared = 0, miss = 0;
-  acc = 0;
-  for (var h = 1; h < head.length && acc < 40000; h++) {
+  var stop = tail[tail.length - 1];
+  // 1. The road after the stop runs back along the road before it (a dead end and back)
+  var shared = 0, miss = 0, fwd = 0, cut = null;
+  for (var h = 1; h < head.length && fwd < WINDOW; h++) {
     var p = head[h - 1], q = head[h], len = metersBetween_(p, q);
-    acc += len;
-    if (near(p) && near(q) && near([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2])) { shared += len; miss = 0; }
-    else { miss += len; if (shared > 0 && miss > 2000) break; }   // past the shared stretch
+    var nq = nearest(q), np = nearest(p), nm = nearest([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]);
+    fwd += len;
+    var along = np && nq && nm && np.d < DETOUR_NEAR_M && nq.d < DETOUR_NEAR_M && nm.d < DETOUR_NEAR_M;
+    if (along) { shared += len; miss = 0; cut = { at: q, fwd: fwd, back: nq.back }; }
+    else { miss += len; if ((shared > 0 && miss > 150) || (!shared && fwd > 1500)) break; }   // past the shared stretch
   }
-  return shared / 1000;
+  if (cut && shared >= DETOUR_MIN_KM * 1000) return { km: (cut.fwd + cut.back) / 1000, at: cut.at };
+  // 2. A loop: the route comes back to where it was a little before the stop (around a block, a U-turn)
+  var loop = null;
+  fwd = 0;
+  for (var g = 1; g < head.length && fwd < 6000; g++) {
+    fwd += metersBetween_(head[g - 1], head[g]);
+    var n = nearest(head[g]);
+    if (!n || n.d > 40) continue;
+    var km = (fwd + n.back) / 1000;
+    if (km < DETOUR_MIN_KM || km > 6) continue;
+    if (km * 1000 < 2 * metersBetween_(head[g], stop)) continue;   // a loop through the stop is at least twice as long as it reaches
+    if (!loop || km > loop.km) loop = { km: km, at: head[g] };
+  }
+  return loop;
 }
-// Runs the route-sheet plan; skips the exit stop when it is an out-and-back detour. → { route, points, free, skipped }
-function planSkippingSpur_(points, free, exitStop) {
+// Runs a route-sheet plan, then takes out the detours its stops cause (see above). → { route, points, fixes }
+// A corrected route is kept only if it is shorter by at least half the detours found (otherwise the first one stays).
+function planWithoutDetours_(points, free) {
   var route = directionsPlan_(points, free);
-  if (!route || !(exitStop > 0 && exitStop < points.length - 1) || !route.legs || route.legs.length !== points.length - 1) {
-    return { route: route, points: points, free: free, skipped: null };
+  var names = points.slice(), fixes = [], seen = {};
+  var meters = function (r) { return (r.legs || []).reduce(function (s, l) { return s + ((l.distance && l.distance.value) || 0); }, 0); };
+  for (var pass = 0; pass < 2; pass++) {
+    if (!route || !route.legs || route.legs.length !== points.length - 1) break;
+    var pts = points.slice(), found = [], cut = 0;
+    for (var k = 1; k < points.length - 1; k++) {
+      var d = detourAt_(route.legs[k - 1], route.legs[k]);
+      if (!d) continue;
+      pts[k] = d.at[0].toFixed(6) + ', ' + d.at[1].toFixed(6);
+      found.push({ k: k, km: d.km });
+      cut += d.km;
+    }
+    if (!found.length) break;
+    var again = directionsPlan_(pts, free);
+    if (!again || !(meters(again) <= meters(route) - cut * 500)) break;
+    found.forEach(function (f) { if (!seen[f.k]) { seen[f.k] = true; fixes.push({ stop: String(names[f.k]), km: Math.round(f.km * 10) / 10 }); } });
+    route = again;
+    points = pts;
   }
-  var km = spurKm_(route.legs[exitStop - 1], route.legs[exitStop]);
-  if (km < SPUR_MIN_KM) return { route: route, points: points, free: free, skipped: null };
-  var k = exitStop;
-  var pts2 = points.slice(0, k).concat(points.slice(k + 1));
-  var free2 = function (i) { return i < k - 1 ? free(i) : (i === k - 1 ? false : free(i + 1)); };   // toll roads up to the address
-  var again = directionsPlan_(pts2, free2);
-  if (!again) return { route: route, points: points, free: free, skipped: null };
-  return { route: again, points: pts2, free: free2,
-           skipped: { stop: String(points[k]), oneWayKm: Math.round(km * 10) / 10 } };
+  return { route: route, points: points, fixes: fixes };
 }
 
 // Prohibited roads Google's route uses (Skyway is checked separately by skywayUse_, ferries by the maneuver)
@@ -2940,16 +2985,16 @@ function getTruckRoute_(source, destination, via, dir, tollFree) {
   via = via || [];
   var points = [source].concat(via, [destination]);
   var freeFn = tollFree && (tollFree.free || function (i) { return i >= tollFree.from; });
-  var skipped = null;
+  var stopFixes = [];
   var raw;
   if (tollFree && tollFree.always) {
-    var plan = planSkippingSpur_(points, freeFn, tollFree.exitStop || 0);
-    if (plan.skipped) { skipped = plan.skipped; points = plan.points; freeFn = plan.free; via = points.slice(1, -1); }
+    var plan = planWithoutDetours_(points, freeFn);
+    if (plan.fixes.length) { stopFixes = plan.fixes; points = plan.points; via = points.slice(1, -1); }
     raw = [plan.route];
   } else raw = directions_(source, destination, via, via.length === 0);
   var routes = raw.filter(Boolean).map(routeInfo_).filter(Boolean);
   if (!routes.length) return null;
-  routes.forEach(function (r) { r.viaUsed = via; r.stopSkipped = skipped; });
+  routes.forEach(function (r) { r.viaUsed = via; r.stopFixes = stopFixes; });
   var googleFirst = routes[0];
   var best = pickTruck_(routes);
   if (best && truckOk_(best)) {
@@ -2981,12 +3026,13 @@ function getTruckRoute_(source, destination, via, dir, tollFree) {
     }
   }
   for (var t = 0; t < tries.length; t++) {
-    var d = routeInfo_(directionsPlan_(tries[t].points, tries[t].free) || {});
+    var tp = planWithoutDetours_(tries[t].points, tries[t].free);
+    var d = routeInfo_(tp.route || {});
     if (d && truckOk_(d)) {
       d.truckCheck = tries[t].check;
-      d.viaUsed = tries[t].points.slice(1, -1);
+      d.viaUsed = tp.points.slice(1, -1);
       d.detour = tries[t].label;
-      d.stopSkipped = skipped;
+      d.stopFixes = stopFixes.concat(tp.fixes.filter(function (f) { return !stopFixes.some(function (x) { return x.stop === f.stop; }); }));
       return d;
     }
   }

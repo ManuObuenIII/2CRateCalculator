@@ -54,10 +54,11 @@ container tractor-trailer (Class 3). Everything below is edited in the sheets; t
 - In the calculator the delivery address picks its assigned route automatically (option 1); options 2 and 3 can be
   chosen instead. The map, distance and tolls follow the chosen route.
 - Run `testRouteDb` once from the Apps Script editor to create the sheets and check that every Route ID exists.
-- Exit stops are best typed as the exit's location (`lat, lng`): a name such as "SCTEX New Clark City Exit" can be placed
-  by Google somewhere off the road (it went inside New Clark City, so the trailer drove there and back). When the road
-  after a route's exit stop runs back along the road before it for 1 km or more, the app skips that stop (Google then
-  uses the toll roads up to the address and leaves the expressway where it fits) and the cost sheet names the stop to fix.
+- Stops are best typed as their location on the road (`lat, lng`): a name such as "Karuhatan, Valenzuela City" or
+  "SCTEX New Clark City Exit" can be placed by Google off the road the trailer is on, so the route drove to it and back
+  or around a block. After each route is found, every stop is checked: when the road after it runs back along the road
+  before it (0.3 km or more) or the route loops through it, the stop is replaced by the point where the detour started
+  and the route is found again (kept only if it comes out shorter). The cost sheet names the stop to fix.
   Run `checkRouteStops` from the editor to list the stops Google can only place at a town or area.
 
 ## How the rate is computed
