@@ -12,8 +12,12 @@ var ORIGIN_LABEL = 'Manila Port';
 // ---------- App version and "What's new" ----------
 // Raise APP_VERSION with every release. Open pages check it every few minutes and offer "Update now" when it changes.
 // Each release has notes for the 2C team and for brokerages; each account sees only its own.
-var APP_VERSION = '2026.12.05';
+var APP_VERSION = '2026.12.11';
 var RELEASE_NOTES = [
+  { v: '2026.12.11', date: '2026-12-11',
+    team: ['Adjust to current rates works again: it re-prices every current proposal (it stopped before any proposal had a revision or a dispatch order).',
+           'An opened proposal shows its current status, validity and email log.'],
+    broker: [] },
   { v: '2026.12.05', date: '2026-12-05',
     team: ['Proposal emails now go out from your own Gmail: a small 2C Mailer window opens when you press Send email (the first time, allow it to send email as you).',
            'The Emailed record on a proposal shows who sent it.'],
@@ -4108,16 +4112,20 @@ function readjustProposals() {
   try {
     var sheet = getProposalSheet_();
     var last = sheet.getLastRow();
-    if (last < 2 || sheet.getLastColumn() < COL_LAST) return { adjusted: 0, skipped: 0, errors: [] };
-    var values = sheet.getRange(2, 1, last - 1, COL_LAST).getValues();
+    // The sheet ends at its last filled column (no revision or dispatch yet: before AY/BA), so read what is there
+    var width = Math.min(COL_LAST, sheet.getLastColumn());
+    if (last < 1 || width < COL_RECORD_JSON) return { adjusted: 0, skipped: 0, errors: [] };
+    if (sheet.getMaxColumns() < COL_LAST) sheet.insertColumnsAfter(sheet.getMaxColumns(), COL_LAST - sheet.getMaxColumns());
+    var values = sheet.getRange(1, 1, last, width).getValues();   // from row 1: the sheet may have no header row
     var today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
     var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm') + ' · adjusted to current rates by '
       + (currentUserEmail_() || 'app');
     var adjusted = 0, skipped = 0, errors = [];
     for (var i = 0; i < values.length; i++) {
       var r = values[i];
+      while (r.length < COL_LAST) r.push('');
       var id = String(r[COL_PROPOSAL_ID - 1] || '');
-      if (!id || !(r[0] instanceof Date)) continue;
+      if (!id || !(r[0] instanceof Date)) continue;   // skips a header row and blank rows
       if (String(r[COL_SUPERSEDED_BY - 1] || '')) { skipped++; continue; }
       var old;
       try { old = JSON.parse(String(r[COL_RECORD_JSON - 1] || '')); } catch (e) { errors.push(id + ': stored proposal could not be read'); continue; }
@@ -4143,7 +4151,7 @@ function readjustProposals() {
       rec.pdfClientUrl = '';
       rec.pdfInternalUrl = '';
       var rc = rec.rateCard || {};
-      var row = i + 2;
+      var row = i + 1;
       sheet.getRange(row, 8, 1, 2).setValues([[rec.fuelCost, rec.driverSalary]]);                       // H, I
       sheet.getRange(row, 13, 1, 7).setValues([[rec.totalExpenses, rec.adminCost, rec.maintCost, rec.netIncome,  // M–S
         rec.grossRate, rec.taxAmount, rec.finalRate]]);
@@ -4174,8 +4182,8 @@ function getSavedProposal(id) {
       catch (e) { throw new Error('Proposal ' + id + ' could not be read from the sheet.'); }
       rec.mapImage = routeMapImage_(rec.routeMap);   // redraw the route maps
       rec.mapImageWide = routeMapImage_(rec.routeMap, 640, 200);
-      // Live columns: status, validity, revisions, dispatch and email log as they are now
-      if (sheet.getLastColumn() >= COL_LAST) {
+      // Live columns: status, validity, revisions, dispatch and email log as they are now (blank past the last filled column)
+      if (sheet.getMaxColumns() >= COL_LAST) {
         var live = sheet.getRange(i + 1, COL_EMAILED, 1, COL_LAST - COL_EMAILED + 1).getValues()[0];
         rec.emailed = String(live[0] || '');
         rec.preparedBy = String(live[1] || rec.preparedBy || '');
