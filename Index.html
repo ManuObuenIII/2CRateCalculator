@@ -2836,7 +2836,9 @@
       if (!ROUTEDB || !addr) return null;
       var code = psgc(addr.cityCode);
       var c = ROUTEDB.city[code] || null;
-      var b = addr.barangay ? ROUTEDB.brgy[code + '|' + String(addr.barangay).toLowerCase().replace(/\s+/g, ' ').trim()] || null : null;
+      var bn = addr.barangay ? String(addr.barangay).toLowerCase().replace(/\s+/g, ' ').trim() : '';
+      var dm = bn.match(/\(([^)]+)\)$/);   // a district row "(San Nicolas)" covers the barangays of that district
+      var b = bn ? ROUTEDB.brgy[code + '|' + bn] || (dm ? ROUTEDB.brgy[code + '|(' + dm[1].trim() + ')'] : null) || null : null;
       var pk = (c && c.p) || (b && b.p);
       var p = pk ? ROUTEDB.prov[pk] : null;
       if (!p) return { coverage: 'Not Served', route: '', alts: [], note: 'Province outside the trucking service area', land: '' };

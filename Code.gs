@@ -12,8 +12,12 @@ var ORIGIN_LABEL = 'Manila Port';
 // ---------- App version and "What's new" ----------
 // Raise APP_VERSION with every release. Open pages check it every few minutes and offer "Update now" when it changes.
 // Each release has notes for the 2C team and for brokerages; each account sees only its own.
-var APP_VERSION = '2026.12.11.3';
+var APP_VERSION = '2026.12.21';
 var RELEASE_NOTES = [
+  { v: '2026.12.21', date: '2026-12-21',
+    team: ['City of Manila: San Nicolas and Binondo go straight from the port over Delpan Bridge (route L01-MANILA-PORT) instead of around through Capulong and Tayuman; Ermita, Malate, Paco, Santa Ana and Pandacan use the south route (P. Burgos, Ayala Blvd, San Marcelino); Port Area and Intramuros go direct.',
+           'The Destination Index can now set a route for a whole Manila district: put the district in brackets in the Barangay column, e.g. (San Nicolas).'],
+    broker: ['Trips to San Nicolas, Binondo and southern Manila follow shorter routes.'] },
   { v: '2026.12.11.3', date: '2026-12-11',
     team: ['New check for the route sheets: checkRouteDetours (run from the Apps Script editor) tests every route and lists stops that cause loops or dead ends in a Route Check tab; applyRouteCheck puts the corrected locations into the route sheets.'],
     broker: [] },
@@ -2194,7 +2198,7 @@ function servedBarangays_(cityCode, list) {
   var db;
   try { db = routeDb_(); } catch (e) { return list; }
   var code = psgc_(cityCode);
-  return list.filter(function (b) { var r = db.brgy[code + '|' + b.toLowerCase()]; return !(r && r.c === 'Not Served'); });
+  return list.filter(function (b) { var r = brgyRule_(db, code, b); return !(r && r.c === 'Not Served'); });
 }
 
 // RUN THIS from the Apps Script editor to check the address list (select testPlaces, then Run).
@@ -2478,11 +2482,20 @@ function addressCoverage_(a) {
 }
 
 // Coverage and fixed route of one delivery point: barangay row → municipality row → province row
+// A barangay's own Destination Index row, or its district's: a row whose Barangay is "(San Nicolas)" covers every
+// barangay named "… (San Nicolas)" in that city (City of Manila's barangays carry their district this way)
+function brgyRule_(db, code, barangay) {
+  if (!barangay) return null;
+  var name = String(barangay).toLowerCase().replace(/\s+/g, ' ').trim();
+  if (db.brgy[code + '|' + name]) return db.brgy[code + '|' + name];
+  var m = name.match(/\(([^)]+)\)$/);
+  return m ? db.brgy[code + '|(' + m[1].trim() + ')'] || null : null;
+}
 function destRule_(cityCode, barangay) {
   var db = routeDb_();
   var code = psgc_(cityCode);
   var c = db.city[code] || null;
-  var b = barangay ? db.brgy[code + '|' + String(barangay).toLowerCase().replace(/\s+/g, ' ').trim()] || null : null;
+  var b = brgyRule_(db, code, barangay);
   var provKeyOf = c ? c.p : (b ? b.p : null);
   if (!provKeyOf) {
     var places = getPlacesData_();

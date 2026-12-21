@@ -37,7 +37,11 @@ container tractor-trailer (Class 3). Everything below is edited in the sheets; t
   override the municipality. *Service Coverage Status*: Served, For Review (selectable, flagged on the cost sheet) or
   Not Served (hidden: island municipalities and barangays, places with no road access). Provinces not listed are not
   offered (Visayas, Mindanao, Batanes, Mindoro, Marinduque, Palawan, Romblon, Catanduanes, Masbate).
-  *Assigned Route ID* is the fixed route; *Alternative Route IDs* add up to two more options.
+  *Assigned Route ID* is the fixed route; *Alternative Route IDs* add up to two more options. A Barangay cell in
+  brackets is a district row: `(San Nicolas)` covers every barangay named "… (San Nicolas)" in that city (City of
+  Manila's barangays carry their district). Manila: San Nicolas and Binondo use L01-MANILA-PORT (Delpan Bridge), Port
+  Area and Intramuros L01-MANILA-DIRECT (no stops), Ermita, Malate, Paco, Santa Ana and Pandacan L01-MANILA-SOUTH; the
+  rest of Manila L01-MANILA (Capulong, Tayuman).
 - **Northbound / Southbound / Non-Expressway Routes**: one row per route. *Waypoint Sequence* lists the stops in
   order, separated by `>` (a place Google Maps can find, or `lat, lng`); stop 0 is Manila Port and the last stop is
   the delivery address. Legs between the *Expressway Entry* and *Exit* stops may use toll roads; every other leg is
