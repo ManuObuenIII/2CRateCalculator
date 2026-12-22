@@ -12,8 +12,12 @@ var ORIGIN_LABEL = 'Manila Port';
 // ---------- App version and "What's new" ----------
 // Raise APP_VERSION with every release. Open pages check it every few minutes and offer "Update now" when it changes.
 // Each release has notes for the 2C team and for brokerages; each account sees only its own.
-var APP_VERSION = '2026.12.21';
+var APP_VERSION = '2026.12.22';
 var RELEASE_NOTES = [
+  { v: '2026.12.22', date: '2026-12-22',
+    team: ['Trailers never use EDSA: routes now stay off all of EDSA (Monumento to Balintawak and the Pasay end too), not only Magallanes to North Ave. Set EDSA_NEVER = false in Code.gs to allow the stretches outside the MMDA ban again.',
+           'Route sheets: western Tondo (Barangays 1 to 146) goes over Delpan Bridge (L01-MANILA-PORT); Obando uses the Karuhatan exit; the Novaliches and Fairview route (N02-MINDANAO) now stops at Mindanao Ave corner Quirino Highway.'],
+    broker: ['Routes stay off EDSA completely, and trips to Tondo and Obando follow shorter routes.'] },
   { v: '2026.12.21', date: '2026-12-21',
     team: ['City of Manila: San Nicolas and Binondo go straight from the port over Delpan Bridge (route L01-MANILA-PORT) instead of around through Capulong and Tayuman; Ermita, Malate, Paco, Santa Ana and Pandacan use the south route (P. Burgos, Ayala Blvd, San Marcelino); Port Area and Intramuros go direct.',
            'The Destination Index can now set a route for a whole Manila district: put the district in brackets in the Barangay column, e.g. (San Nicolas).'],
@@ -164,7 +168,8 @@ var PASIG_AUTO_CORRIDORS = ['c3', 'mindanao'];   // what 'auto' compares (Quezon
 
 // ---------- METRO MANILA TRUCK RULES (MMDA truck ban) ----------
 // Every route is checked against these. Check MMDA advisories for changes and edit here.
-// 1. EDSA, Magallanes to North Ave: closed to cargo trucks Monday to Saturday (EDSA_BAN_BOX below). Never used.
+// 1. EDSA: Magallanes to North Ave is closed to trucks over 4,500 kg all day (EDSA_BAN_BOX below). 2C runs trailers, so with
+//    EDSA_NEVER no part of EDSA is used at all.
 // 2. Ban-hour roads: closed to trucks during TRUCK_BAN_HOURS. Metro Manila trips run on C-3 (C3_VIA above), eastern
 //    cities and Rizal through San Marcelino St (SAN_MARCELINO_VIA); when a route uses one of these roads, the cost
 //    sheet says to travel outside those hours.
@@ -195,6 +200,9 @@ var TRUCK_DISTRICTS = [
 // Each Google route is checked for EDSA inside this stretch. If it uses it, the shortest alternative
 // off EDSA is taken; failing that, the route is sent through a truck road for that direction.
 var EDSA_BAN_BOX = { south: 14.530, north: 14.662, west: 121.010, east: 121.065 };
+// 2C's trucks are trailers: true = no part of EDSA is used (Monumento–Balintawak and the Pasay end included);
+// false = only the banned stretch above is avoided.
+var EDSA_NEVER = true;
 // Route review on the internal cost sheet: trailer travel time is estimated at this average speed
 // (Google's drive time is for cars). Change it to match your trucks.
 var TRAILER_AVG_KPH = 40;
@@ -3018,12 +3026,12 @@ function inEdsaBan_(loc) {
   return loc && loc.lat >= b.south && loc.lat <= b.north && loc.lng >= b.west && loc.lng <= b.east;
 }
 
-// True if any step drives on EDSA inside the banned stretch
+// True if any step drives on EDSA (with EDSA_NEVER: anywhere; else inside the banned stretch)
 function usesBannedEdsa_(route) {
   return (route.legs || []).some(function (leg) {
     return (leg.steps || []).some(function (st) {
       var text = String(st.html_instructions || '');
-      return /\bEDSA\b|Epifanio de los Santos/i.test(text) && (inEdsaBan_(st.start_location) || inEdsaBan_(st.end_location));
+      return /\bEDSA\b|Epifanio de los Santos/i.test(text) && (EDSA_NEVER || inEdsaBan_(st.start_location) || inEdsaBan_(st.end_location));
     });
   });
 }
@@ -3107,7 +3115,7 @@ function getRoute_(source, destination, via) {
   return routes.length ? routes[0] : null;
 }
 
-// The trailer route: like getRoute_, but kept off EDSA (Magallanes to North Ave.) and off the Skyway.
+// The trailer route: like getRoute_, but kept off EDSA (see EDSA_NEVER) and off the Skyway.
 // truckCheck: 'clear' (Google's route was fine), 'alternative' (shortest route off EDSA and the Skyway),
 // 'atgrade' (Google used the Skyway, so the Metro Manila part was looked up toll-free), 'detour' (sent through a
 // truck road to stay off EDSA), 'edsa' / 'skyway' (nothing better was found: check by hand).
@@ -3173,7 +3181,7 @@ function getTruckRoute_(source, destination, via, dir, tollFree) {
   return fallback;
 }
 
-// A route trailers can take: off EDSA (Magallanes–North Ave) and off the Skyway (except right above the at-grade road)
+// A route trailers can take: off EDSA (see EDSA_NEVER) and off the Skyway (except right above the at-grade road)
 function truckOk_(r) { return !!r && !r.edsa && !r.skywayOff && !(r.prohibited && r.prohibited.length); }
 
 // Is Google's route on the Skyway? off = some of it is outside SKYWAY_ATGRADE_BOX (a road trailers can't follow)

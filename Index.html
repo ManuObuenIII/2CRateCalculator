@@ -2433,10 +2433,10 @@
       return check;
     }
 
-    // Trucks are banned from EDSA between Magallanes and North Ave.: say how the route was checked
-    // MMDA truck rules: EDSA (Magallanes to North Ave.) is never used; ban-hour roads are avoided where possible
+    // Trailers never use EDSA (trucks are banned from Magallanes to North Ave. all day): say how the route was checked
+    // MMDA truck rules: EDSA is never used; ban-hour roads are avoided where possible
     function truckCheckHtml(r) {
-      var ban = 'trucks are banned on EDSA from Magallanes to North Ave.';
+      var ban = '2C trailers never use EDSA';
       var h = '';
       var offSky = r.truckSkyway === 'none';
       if (r.truckCheck === 'clear') h = '<div class="route-map-cap">Truck route check: the route stays off EDSA (' + ban + ')'
@@ -2694,7 +2694,7 @@
       var check = ({ clear: 'Stays off EDSA', alternative: 'Shortest route off EDSA (Google\'s fastest used EDSA)',
                      detour: 'Sent via ' + esc(r.truckDetour || '') + ' to stay off EDSA',
                      edsa: '<b>Uses EDSA</b>: confirm the trailer route' })[r.truckCheck];
-      if (check) rows.push(['Truck rules', check + ' · trucks are banned on EDSA from Magallanes to North Ave.']);
+      if (check) rows.push(['Truck rules', check + ' · 2C trailers never use EDSA']);
       var tolls = (r.tollRoute || []).length;
       rows.push(['Tolls', tolls ? '<b>' + fmt(r.tollFee) + '</b> round trip over ' + tolls + (tolls === 1 ? ' expressway' : ' expressways')
         + ' · ' + fmt(r.tollFee / rt) + ' per km' : (Number(r.tollFee) ? fmt(r.tollFee) + ' round trip' : 'None')]);
@@ -5733,7 +5733,7 @@
                    ['Truck plate', '<b>' + esc(d.truckPlate) + '</b>' + (d.trailerPlate ? ' · trailer ' + esc(d.trailerPlate) : '')]];
       h += section('Driver and truck') + '<table class="review-grid">' + truck.map(function (x) { return '<tr><td class="k">' + x[0] + '</td><td class="v">' + x[1] + '</td></tr>'; }).join('') + '</table>';
       var route = [];
-      if (rec.truckCheck === 'edsa') route.push('<b>Check the route:</b> Google only found routes through EDSA (trucks are banned from Magallanes to North Ave.).');
+      if (rec.truckCheck === 'edsa') route.push('<b>Check the route:</b> Google only found routes through EDSA (2C trailers never use EDSA).');
       else if (rec.truckCheck === 'skyway') route.push('<b>Check the route:</b> Google only found routes on the Skyway.');
       else if (rec.truckCheck === 'prohibited') route.push('<b>Check the route:</b> it uses ' + (rec.truckProhibited || []).map(esc).join(', ') + ', which trailers must not use.');
       if (rec.routeId) route.unshift('<b>Truck route ' + esc(rec.routeId) + ':</b> ' + esc(rec.routeRoads || rec.routeName || '')
