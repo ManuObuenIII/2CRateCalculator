@@ -63,13 +63,23 @@
   <script>
     // The portal's Apps Script address comes from the sign-in email link (after the #) and is remembered on this
     // device, so the installed app and later visits open without it.
+    // Where the calculator runs. OLD_URL is the Google Apps Script link, NEW_URL is the 2C server on Google Cloud.
+    // Add ?server=new to this page's address to open it from the new server (to try it).
+    // At the switch set USE_NEW to true: from then on everybody gets the new server (?server=old still opens the old one).
+    var OLD_URL = 'https://script.google.com/macros/s/AKfycbwayUIlMOZnLgQ7H-FiThryPfalQtvMfg-D3LUywyMduXx1y00i7pXtSf1e4goPojx_/exec';
+    var NEW_URL = 'https://calculator.srv.2ctechsystems.com/exec';
+    var USE_NEW = false;
+    var pick = /[?&]server=(new|old)(&|$)/.exec(location.search);
+    var useNew = pick ? pick[1] === 'new' : USE_NEW;
+    var onNew = function (u) { return u === NEW_URL || u.indexOf(NEW_URL + '?') === 0; };
     var APP_URL = '';
     try {
-      var fromLink = /^#(https:\/\/script\.google\.com\/[^\s]+)$/.exec(location.hash || '');
-      if (fromLink) { APP_URL = fromLink[1]; try { localStorage.setItem('2c_portal_app', APP_URL); } catch (e) {} }
+      var hash = (location.hash || '').slice(1);
+      var fromLink = /^https:\/\/script\.google\.com\/[^\s]+$/.test(hash) || onNew(hash) ? hash : '';
+      if (fromLink) { APP_URL = fromLink; try { localStorage.setItem('2c_portal_app', APP_URL); } catch (e) {} }
       if (!APP_URL) APP_URL = localStorage.getItem('2c_portal_app') || '';
     } catch (e) { /* storage off: the link must carry the address */ }
-    if (!APP_URL) APP_URL = 'https://script.google.com/macros/s/AKfycbwayUIlMOZnLgQ7H-FiThryPfalQtvMfg-D3LUywyMduXx1y00i7pXtSf1e4goPojx_/exec';   // the current portal deployment
+    if (useNew ? !onNew(APP_URL) : !APP_URL) APP_URL = useNew ? NEW_URL : OLD_URL;   // the current portal deployment
     // ?portal=broker: this page always opens the brokerage view, even in a browser signed in to the owner's Google account
     if (APP_URL && !/[?&]portal=broker\b/.test(APP_URL)) APP_URL += (APP_URL.indexOf('?') < 0 ? '?' : '&') + 'portal=broker';
     var app = document.getElementById('app'), splash = document.getElementById('splash'), lead = document.getElementById('lead');
