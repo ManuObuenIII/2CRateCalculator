@@ -65,7 +65,7 @@
     // Add ?server=new to this page's address to open it from the new server (to try it).
     // At the switch set USE_NEW to true: from then on everybody gets the new server (?server=old still opens the old one).
     var OLD_URL = 'https://script.google.com/macros/s/AKfycbwayUIlMOZnLgQ7H-FiThryPfalQtvMfg-D3LUywyMduXx1y00i7pXtSf1e4goPojx_/exec';
-    var NEW_URL = 'https://calculator.35-240-145-129.sslip.io/exec';
+    var NEW_URL = 'https://calculator.srv.2ctechsystems.com/exec';
     var USE_NEW = false;
     var pick = /[?&]server=(new|old)(&|$)/.exec(location.search);
     var useNew = pick ? pick[1] === 'new' : USE_NEW;
