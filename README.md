@@ -88,33 +88,23 @@ container tractor-trailer (Class 3). Everything below is edited in the sheets; t
    Keep `appsscript.json` as is (enable *Show "appsscript.json" manifest file in editor* in
    Project Settings to see it).
 2. **Deploy → Manage deployments → Edit → New version → Deploy.**
-3. The app runs as the person using it, so each team member needs edit access to both spreadsheets
-   and the Drive folders: open the app as the owner, go to **Settings → Team**, list their Google
-   accounts and press **Share with team**.
 
-## One link for the team and the brokerages
+## Log-in: the office accounts
 
-The GitHub team page and the portal page both open the Execute-as-me deployment (`…Pojx_/exec`). Google does not say
-who is using an Execute-as-me app, so:
+Everyone signs in, the owner too, with the username and password of the office board and the yard dashboard (tab
+**USERNAME** of DATABASE 2C, only read here, never written). Only the owner and the usernames under
+**Settings → Team → Who can use the calculator** get in; any other office account is told to ask the Admin. To change who
+gets in, edit that list and press **Save settings**: a name taken off is out at its next click.
 
-- The owner, signed in to Google, gets the team app directly.
-- 2C team members (Settings → Team) sign in with their email and a password. **Share with team** emails a temporary
-  password to anyone on the list who has none yet; Settings → Team sign-ins shows who has signed in and resets a
-  password. They choose their own password the first time and stay signed in on that device for 30 days
-  (tab "Team Users" holds the salted password hashes). Every call from a signed-in team member goes through
-  `teamCall(token, name, args)`, which runs it as that member (`TEAM_USER_`): proposals show them as preparer,
-  and client emails go out from the owner's account with replies to the team member.
-- Everyone else gets the brokerage sign-in. On a run-as-the-user deployment, only the owner (remembered in Script
-  Properties as `owner_email`, else the owner of the rates spreadsheet) and the Google accounts on Settings → Team get
-  the team app; any other Google account gets the brokerage view.
-- The brokerage portal page adds `?portal=broker` to the app address, so it always shows the brokerage view, even in a
-  browser signed in to the owner's Google account (use it to test a brokerage account) and even when a team sign-in is
-  remembered on that device.
-- Sign-in emails (team and brokerages) show the username (always the person's email address) and the temporary
-  password in a box, and a button that opens the app; the long link is not printed (only the plain-text copy for mail
-  apps without HTML carries it). The button goes straight to the app on Google (`…/exec`, brokerages `…/exec?portal=broker`,
-  from Settings → Brokerage portal link), not to the GitHub pages: those stop at a "tap to open" screen on iPhones and
-  in-app browsers, and don't load on networks that can't reach github.io.
+- Sessions last 7 days on a device. 6 wrong passwords lock the username for 15 minutes.
+- Every call goes through `teamCall(token, name, args)`, which runs it as that person (`TEAM_USER_`): proposals show them
+  as preparer, and client emails go out from the owner's account with replies to them.
+- Without a session every other function refuses (`teamOnly_()`): give each new public function that line.
+- The app runs as the owner, who needs view access to DATABASE 2C. The tab "Team Users" (the calculator's own passwords
+  before version 2026.12.30) is no longer used.
+- Brokerages no longer get in: `BROKER_PORTAL = false`. Their accounts (tab "Portal Users") are still made here and open
+  the 2C Broker app. `BROKER_PORTAL = true` brings the brokerage view back.
+- Sign-in emails of brokerages show the username (their email address), the temporary password and a button to 2C Broker.
 
 ## Proposal emails from the team member's own Gmail (2C Mailer)
 
@@ -146,7 +136,7 @@ Advanced → Go to 2C Mailer). Gmail's limit is about 100 recipients a day per g
 team and for brokerages: each account sees only its own notes (footer → What's new). Open pages check the version every
 10 minutes and when they come back into view, and offer **Update now** when a newer version is deployed.
 
-## Brokerage portal
+## Brokerage portal (off since 2026.12.30, see BROKER_PORTAL)
 
 Brokerages add their own clients and delivery addresses, save the proposals they price (the server prices them again
 from the same inputs and stores the full record), see only their own proposals under **Your proposals**, and make a

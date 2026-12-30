@@ -1861,10 +1861,10 @@
     <div class="modal-panel glass">
       <div id="plStep1">
         <h3 id="plTitle">Sign in</h3>
-        <p class="modal-sub">Sign in with the username and password from your 2C Trucking sign-in email.</p>
+        <p class="modal-sub">Use the same username and password as the office board and the yard dashboard.</p>
         <div class="form-group">
-          <label for="plEmail">Username (your email)</label>
-          <input type="email" id="plEmail" maxlength="120" autocomplete="username" placeholder="name@company.com">
+          <label for="plEmail">Username</label>
+          <input type="text" inputmode="email" autocapitalize="none" spellcheck="false" id="plEmail" maxlength="120" autocomplete="username" placeholder="name@company.com">
         </div>
         <div class="form-group">
           <label for="plPass">Password</label>
@@ -1874,8 +1874,8 @@
         <div class="form-actions">
           <button type="button" class="btn-red" id="plGo" onclick="portalSignIn()">Sign in</button>
         </div>
-        <div class="hint" style="margin-top:10px">Forgot your password? Ask 2C Trucking to reset it; a new temporary password will be emailed to you.
-          Team members: the admin resets it in Settings → Team.</div>
+        <div class="hint" style="margin-top:10px">Forgot your password? Ask the Admin of the yard dashboard.
+          Brokers: your account opens in <a href="https://app.2ctechsystems.com/broker/" target="_top">2C Broker</a>.</div>
       </div>
       <div id="plStep2" hidden>
         <h3>Choose your password</h3>
@@ -2031,11 +2031,8 @@
       document.getElementById('proposalDate').value =
         d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
     })();
-    loadFuel();
-    loadTolls();
-    loadRouteDb();
+    if (!PORTAL) { loadFuel(); loadTolls(); loadRouteDb(); loadSettings(true); }   // before the log-in nothing is loaded (teamStart does it after)
     loadBrokersClients();
-    loadSettings(true);
     teamChip();
     checkForUpdate(true);
     setInterval(function () { checkForUpdate(false); }, 10 * 60 * 1000);
@@ -3404,19 +3401,9 @@
       }
       portalLoad();
     }
-    // A 2C team member signed in: keep the session on this device, choose a password if it was a temporary one,
-    // then reload into the team app
-    var TEAM_PENDING = null;
+    // Signed in with an office account: keep the session on this device and open the calculator
     function teamSignedIn(d) {
       try { localStorage.setItem('2c_team_token', d.token); localStorage.setItem('2c_team_email', d.email || ''); } catch (e) { /* this visit only */ }
-      if (d.mustChange) {
-        TEAM_PENDING = d;
-        document.getElementById('plStep1').hidden = true;
-        document.getElementById('plStep2').hidden = false;
-        idle(document.getElementById('plSet'), 'Save password');
-        setTimeout(function () { document.getElementById('plNew').focus(); }, 50);
-        return;
-      }
       teamStart(d);
     }
     function teamStart(d) {
@@ -3443,13 +3430,6 @@
       if (a.length < 8) { hint.className = 'hint warn'; hint.innerText = 'Use at least 8 characters.'; return; }
       if (a !== b) { hint.className = 'hint warn'; hint.innerText = 'The two passwords do not match.'; return; }
       busy(document.getElementById('plSet'), 'Saving…');
-      if (TEAM_PENDING) {
-        google.script.run
-          .withSuccessHandler(function () { toast('Password saved.', 'ok'); var d = TEAM_PENDING; TEAM_PENDING = null; teamStart(d); })
-          .withFailureHandler(function (error) { hint.className = 'hint warn'; hint.innerText = error.message; idle(document.getElementById('plSet'), 'Save password'); })
-          .teamChangePassword(TEAM_PENDING.token, a);
-        return;
-      }
       gsr()
         .withSuccessHandler(function () {
           toast('Password saved.', 'ok');
@@ -3474,7 +3454,7 @@
     }
     function portalSignIn() {
       var email = document.getElementById('plEmail').value.trim(), pass = document.getElementById('plPass').value;
-      if (!email || !pass) { portalAsk('Enter your username (email) and password.'); return; }
+      if (!email || !pass) { portalAsk('Enter your username and password.'); return; }
       busy(document.getElementById('plGo'), 'Signing in…');
       gsr()
         .withSuccessHandler(function (d) {
@@ -3936,7 +3916,7 @@
         + '<div class="col form-group"><label for="bfEmail">Email address</label>'
         + '<input type="email" id="bfEmail" maxlength="120" value="' + esc(b.email) + '" placeholder="e.g. name@company.com"></div></div>'
         + '<div class="hint">The contact person, position and email appear under the brokerage name on the proposal.</div>'
-        + '<div class="form-sub">Brokerage portal users</div>'
+        + '<div class="form-sub">2C Broker log-ins</div>'
         + '<div id="portalUsers">' + (id ? portalUsersHtml(b)
             : '<div class="hint">Save the brokerage first, then add the email addresses that may sign in to the portal.</div>') + '</div>'
         + '<div class="form-sub">Documents (PDF, up to 10 MB each)</div>'
@@ -4011,10 +3991,10 @@
             + (u.mustChange ? 'Temporary password, not yet changed' : 'Last sign-in ' + (u.lastSignIn ? esc(u.lastSignIn) : 'never')) + '</span></div>'
             + '<div class="doc-actions"><button type="button" class="link-btn" onclick="addPortalUser(\'' + b.id + '\', \'' + esc(u.email) + '\', this)">Reset password</button>'
             + '<button type="button" class="link-btn danger" onclick="removePortalUser(\'' + b.id + '\', \'' + esc(u.email) + '\')">Remove</button></div></div>';
-        }).join('') : '<div class="hint">No one can sign in to the portal for this brokerage yet.</div>')
+        }).join('') : '<div class="hint">No one can sign in to 2C Broker for this brokerage yet.</div>')
         + '</div><div class="row" style="margin-top:10px"><div class="col"><input type="email" id="puEmail" maxlength="120" placeholder="name@brokerage.com"></div>'
         + '<div class="col" style="flex:0 0 auto"><button type="button" class="btn-glass accent" style="width:auto" onclick="addPortalUser(\'' + b.id + '\', document.getElementById(\'puEmail\').value, this)">Add user</button></div></div>'
-        + '<div class="hint">Adding an email creates a temporary password and emails it with the portal link. The person sets their own password on first sign-in.</div>'
+        + '<div class="hint">Adding an email creates a temporary password and emails it with the link of 2C Broker. The person sets their own password on first sign-in.</div>'
         + '<div id="puNote"></div>';
     }
     function addPortalUser(brokerId, email, btn) {
@@ -4027,8 +4007,8 @@
           if (b) b.portalUsers = r.users;
           document.getElementById('portalUsers').innerHTML = portalUsersHtml(b || { id: brokerId, portalUsers: r.users });
           document.getElementById('puNote').innerHTML = '<div class="auto-note"><b>' + esc(r.email) + '</b> can now sign in. Temporary password: <b>' + esc(r.tempPassword) + '</b>'
-            + (r.mailed ? '<br>It has been emailed to them with the portal link.' : '<br><b>The email could not be sent</b> — give them this password yourself.')
-            + (r.link ? '<br>Portal link: <a class="review-link" href="' + esc(r.link) + '" target="_blank" rel="noopener">' + esc(r.link) + '</a>'
+            + (r.mailed ? '<br>It has been emailed to them with the link of 2C Broker.' : '<br><b>The email could not be sent</b> — give them this password yourself.')
+            + (r.link ? '<br>2C Broker: <a class="review-link" href="' + esc(r.link) + '" target="_blank" rel="noopener">' + esc(r.link) + '</a>'
                       : '<br><b>No portal link yet:</b> paste the portal deployment URL into Settings → Brokerage portal link, so the email can include it.') + '</div>';
           renderBrokerAdmin();
         })
@@ -4036,14 +4016,14 @@
         .addPortalUser(brokerId, email);
     }
     function removePortalUser(brokerId, email) {
-      if (!confirm('Remove ' + email + ' from the portal? They will no longer be able to sign in.')) return;
+      if (!confirm('Remove ' + email + ' from 2C Broker? They will no longer be able to sign in.')) return;
       gsr()
         .withSuccessHandler(function (users) {
           var b = findBroker(brokerId);
           if (b) b.portalUsers = users;
           document.getElementById('portalUsers').innerHTML = portalUsersHtml(b || { id: brokerId, portalUsers: users });
           renderBrokerAdmin();
-          toast(email + ' removed from the portal.', 'ok');
+          toast(email + ' removed from 2C Broker.', 'ok');
         })
         .withFailureHandler(bcFailed())
         .removePortalUser(email);
@@ -5822,19 +5802,14 @@
       link.href = data.url || '#';
       link.hidden = !data.url;
     }
-    // Team sign-ins (for the shared link): who has one, and a reset for each
+    // Who can use the calculator, and whether each one has an office log-in
     function teamSignInsHtml(data) {
-      var h = '';
-      if (data.teamUsers && data.teamUsers.length) {
-        h += '<div class="form-sub">Team sign-ins</div><div class="hint" style="margin-bottom:8px">On the shared app link, team members sign in with their email and a password. '
-          + '"Share with team" emails a temporary password to anyone on the list who has none yet.</div>'
-          + data.teamUsers.map(function (u) {
-            return '<div class="bc-item"><div class="bc-main"><span class="bc-name">' + esc(u.email) + '</span><span class="bc-sub">' + esc(u.status) + '</span></div>'
-              + '<div class="bc-actions"><button type="button" class="link-btn" onclick="resetTeamSignIn(\'' + esc(u.email) + '\')">'
-              + (/^No sign-in/.test(u.status) ? 'Send sign-in' : 'Reset password') + '</button></div></div>';
-          }).join('');
-      }
-      return h;
+      if (!data.teamUsers || !data.teamUsers.length) return '';
+      return '<div class="form-sub">Log-ins</div><div class="hint" style="margin-bottom:8px">Everyone here signs in with their password of the office board and the yard dashboard. '
+        + 'To change who gets in, edit the list above and press Save settings.</div>'
+        + data.teamUsers.map(function (u) {
+          return '<div class="bc-item"><div class="bc-main"><span class="bc-name">' + esc(u.email) + '</span><span class="bc-sub">' + esc(u.status) + '</span></div></div>';
+        }).join('');
     }
 
     // ---------- ERP API: saved proposals sent to the ERP every 10 minutes ----------
@@ -5971,25 +5946,12 @@
 
     // Gives everyone in the Team list edit access to both spreadsheets and the shared Drive folders,
     // so the app works for them while their emails still go out from their own Gmail.
-    function resetTeamSignIn(email) {
-      if (!confirm('Email a new temporary password to ' + email + '?')) return;
-      gsr()
-        .withSuccessHandler(function (r) {
-          SETTINGS = r.settings;
-          renderSettings(r.settings);
-          if (r.sent.length) toast('Sign-in emailed to ' + r.sent.join(', ') + '.', 'ok');
-          if (r.failed.length) alert(r.failed.join('\n'));
-        })
-        .withFailureHandler(function (error) { toastError("Couldn't send it: " + error.message); })
-        .resetTeamSignIn(email);
-    }
-
     function shareWithTeam() {
       var box = document.getElementById('st_team_emails');
       if (!box) return;
       var n = box.value.split(/[,;\s]+/).filter(Boolean).length;
-      if (!n) { toastError('Add at least one Google account email under Team, one per line.'); return; }
-      if (!confirm('Give these ' + n + ' account(s) edit access to the 2C spreadsheets and Drive folders, and email a team sign-in (email + temporary password) to anyone who has none yet?')) return;
+      if (!n) { toastError('Add at least one Google account email under Who can use the calculator, one per line.'); return; }
+      if (!confirm('Give these ' + n + ' account(s) edit access to the 2C spreadsheets and Drive folders?')) return;
       var btn = document.getElementById('shareTeamBtn');
       busy(btn, 'Sharing…');
       gsr()
@@ -6002,9 +5964,7 @@
             alert('Shared, except:\n\n' + r.failed.join('\n'));
           } else {
             doneBtn(btn, 'Shared', true);
-            var si = r.signIns || { sent: [], failed: [] };
-            toast('Shared with ' + r.shared.length + ' account(s).' + (si.sent.length ? ' Team sign-in emailed to ' + si.sent.join(', ') + '.' : ''), 'ok');
-            if (si.failed.length) alert('Team sign-ins not sent:\n\n' + si.failed.join('\n'));
+            toast('Shared with ' + r.shared.length + ' account(s).', 'ok');
             setTimeout(function () { idle(btn, 'Share with team'); }, 2500);
           }
         })
