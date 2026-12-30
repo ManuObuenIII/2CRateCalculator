@@ -12,8 +12,11 @@ var ORIGIN_LABEL = 'Manila Port';
 // ---------- App version and "What's new" ----------
 // Raise APP_VERSION with every release. Open pages check it every few minutes and offer "Update now" when it changes.
 // Each release has notes for the 2C team and for brokerages; each account sees only its own.
-var APP_VERSION = '2026.12.22';
+var APP_VERSION = '2026.12.30';
 var RELEASE_NOTES = [
+  { v: '2026.12.30', date: '2026-12-30',
+    team: ['One log-in with the other 2C systems: sign in with the username and password of the office board and the yard dashboard. Only the accounts listed in Settings → Team get in.'],
+    broker: [] },
   { v: '2026.12.22', date: '2026-12-22',
     team: ['Trailers never use EDSA: routes now stay off all of EDSA (Monumento to Balintawak and the Pasay end too), not only Magallanes to North Ave. Set EDSA_NEVER = false in Code.gs to allow the stretches outside the MMDA ban again.',
            'Route sheets: western Tondo (Barangays 1 to 146) goes over Delpan Bridge (L01-MANILA-PORT); Obando uses the Karuhatan exit; the Novaliches and Fairview route (N02-MINDANAO) now stops at Mindanao Ave corner Quirino Highway.'],
@@ -79,7 +82,7 @@ function getAppInfo(audience) {
   return {
     version: APP_VERSION,
     audience: broker ? 'broker' : 'team',
-    link: broker ? PORTAL_PAGE : (teamLink || TEAM_APP_URL_DEFAULT),   // where "Update now" and Sign out reopen the app
+    link: broker && BROKER_PORTAL ? PORTAL_PAGE : (teamLink || TEAM_APP_URL_DEFAULT),   // where "Update now" and Sign out reopen the app
     notes: RELEASE_NOTES.map(function (n) { return { v: n.v, date: n.date, items: (broker ? n.broker : n.team) || [] }; })
       .filter(function (n) { return n.items.length; })
   };
@@ -260,7 +263,7 @@ var SETTING_DEFS = [
   ['terms', 'Terms and conditions', DEFAULT_TERMS, 'textarea', 'Printed on the client proposal, one term per line'],
   ['proposal_folder_id', 'Shared Drive folder ID for proposal PDFs', '', 'text', 'Blank = each person\'s own Drive'],
   ['agreements_folder_id', 'Shared Drive folder ID for MOAs and Truck Agreements', '', 'text', 'Blank = each person\'s own Drive'],
-  ['team_emails', 'Team (Google accounts that use the app)', '', 'textarea', 'One email per line. Press "Share with team" to give them access to the spreadsheets and Drive folders'],
+  ['team_emails', 'Who can use the calculator', '', 'textarea', 'One office username (email) per line; the owner always can. They sign in with their office password. Press "Share with team" to also give them the spreadsheets and Drive folders'],
   ['portal_admin_pct', 'Brokerage portal: admin %', 5, 'number', 'Used for proposals a brokerage generates in the portal'],
   ['portal_net_pct', 'Brokerage portal: target net income %', 20, 'number', 'Used for proposals a brokerage generates in the portal'],
   ['mailer_url', '2C Mailer link', '', 'text', 'The …/exec link of the 2C Mailer web app. When set, team members\' proposal emails go out from their own Gmail'],
@@ -392,18 +395,15 @@ function saveSettings(values) {
   return getSettings();
 }
 
-// Two deployments of the same code:
-//   Team app       – Execute as: User accessing, Who has access: Anyone with a Google account. The full app.
-//   Brokerage portal – Execute as: Me, Who has access: Anyone. Brokerages sign in with an access code
-//                    (set per brokerage in Brokerages & clients) and can only generate the client proposal.
+// One deployment: Execute as Me, Who has access: Anyone. Everyone signs in with an office account (see TEAM SIGN-IN).
 function doGet(e) {
   // The 2C Mailer (see MAILER) reads and reports one-time email jobs here
   if (e && e.parameter && e.parameter.mailjob) return mailJobOut_(e.parameter);
   if (e && e.parameter && e.parameter.mailjob_done) return mailJobDone_(e.parameter);
   var t = HtmlService.createTemplateFromFile('Index');
-  // ?portal=broker (the GitHub brokerage page adds it): always the brokerage view, even for the owner's own browser
-  var portalPage = !!(e && e.parameter && e.parameter.portal === 'broker');
-  t.brokerMode = portalPage || brokerMode_();
+  // ?portal=broker (the GitHub brokerage page adds it): the brokerage view, only while BROKER_PORTAL is true
+  var portalPage = BROKER_PORTAL && !!(e && e.parameter && e.parameter.portal === 'broker');
+  t.brokerMode = true;   // everyone signs in, the owner too; the page opens the calculator once it holds a session
   t.portalPage = portalPage;
   t.appVersion = APP_VERSION;
   return t.evaluate()
@@ -462,73 +462,54 @@ function teamListEmails_() {
 // Guard on everything a brokerage must not reach (settings, masterlist, saved proposals, other brokerages…)
 var BROKER_CALL_ = false;
 // ---------- TEAM SIGN-IN (one link for the team and the brokerages) ----------
-// On the Execute-as-me deployment Google does not say who is using the app, so 2C team members (Settings → Team)
-// sign in with their email and a password, like brokerage users. Every call from a signed-in team member goes through
-// teamCall(), which checks the session and runs the requested function as that team member (TEAM_USER_).
-// Sessions last 30 days on that device. Emails still go out from the owner's account, with replies to the member.
+// MANU, December 30, 2026: "use log-in as with everyone, only admin, roselle and alvin should have access".
+// The username and password are those of the office board and the yard dashboard: the USERNAME tab of DATABASE 2C, only
+// read here, never written. Only the owner and the accounts listed in Settings (team_emails) get in. Every call from a
+// signed-in person goes through teamCall(), which checks the session and runs the function as that person (TEAM_USER_).
+// Sessions last 7 days, as on the office board, and end at once when the account leaves the list, or within 5 minutes
+// when it leaves the USERNAME tab. Emails still go out from the owner's account, with replies to the person.
 var TEAM_USER_ = '';
-var TEAM_USERS_TAB = 'Team Users';
-var TEAM_USER_HEAD = ['Email', 'Password Hash', 'Salt', 'Must Change', 'Created', 'Last Sign-in', 'Added By'];
-var TEAM_SESSION_DAYS = 30;
+var TEAM_SESSION_DAYS = 7;
+var OFFICE_DB_ID = '13Dxa66_YNekIG8xjJtNdB8vBMtoeWx_8C02-c_Myb48';   // DATABASE 2C
+var OFFICE_USERS_TAB = 'USERNAME';
 var TEAM_APP_URL_DEFAULT = 'https://manuobueniii.github.io/2CRateCalculator/';
 function currentUserEmail_() { return TEAM_USER_ || Session.getActiveUser().getEmail() || ''; }
-function teamUsersSheet_() {
-  var sh = getListSheet_(TEAM_USERS_TAB, TEAM_USER_HEAD);
-  fillHeaders_(sh, TEAM_USER_HEAD);
-  return sh;
+// The rows of the USERNAME tab: { user, pass, nick }. The passwords stay inside this call.
+function officeUsers_() {
+  var sh = SpreadsheetApp.openById(OFFICE_DB_ID).getSheetByName(OFFICE_USERS_TAB);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var rows = sh.getDataRange().getDisplayValues();
+  var head = rows[0].map(function (h) { return String(h).trim().toUpperCase(); });
+  var uc = head.indexOf('USERNAME'), pc = head.indexOf('PASSWORD'), nc = head.indexOf('NICKNAME');
+  if (uc < 0 || pc < 0) return [];
+  return rows.slice(1).filter(function (r) { return String(r[uc]).trim(); })
+    .map(function (r) { return { user: normEmail_(r[uc]), pass: String(r[pc]), nick: nc < 0 ? '' : String(r[nc]).trim() }; });
 }
-function teamUserRow_(email) {
-  email = normEmail_(email);
-  if (!email) return null;
-  var rows = readList_(teamUsersSheet_(), TEAM_USER_HEAD.length);
-  for (var i = 0; i < rows.length; i++) if (normEmail_(rows[i].v[0]) === email) return rows[i];
-  return null;
+// The office usernames, without passwords, kept for 5 minutes
+function officeNames_() {
+  var cache = CacheService.getScriptCache(), hit = cache.get('office_names');
+  if (hit) return JSON.parse(hit);
+  var names = {};
+  officeUsers_().forEach(function (u) { names[u.user] = u.nick; });
+  if (Object.keys(names).length) cache.put('office_names', JSON.stringify(names), 300);
+  return names;
 }
-// The team: Settings → Team, plus the owner
+// Who can use the calculator: the list in Settings, plus the owner
 function teamEmails_() {
   var list = String(settings_().team_emails || '').split(/[,;\s]+/).map(normEmail_).filter(Boolean);
   try { var owner = normEmail_(Session.getEffectiveUser().getEmail()); if (owner && list.indexOf(owner) < 0) list.push(owner); } catch (e) { /* fine */ }
   return list;
 }
 function teamTokenKey_(token) {
-  return 'tses_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(token), Utilities.Charset.UTF_8));
+  return 'oses_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(token), Utilities.Charset.UTF_8));
 }
 function teamSession_(token) {
   var raw = token ? PropertiesService.getScriptProperties().getProperty(teamTokenKey_(token)) : null;
   var s = raw ? JSON.parse(raw) : null;
-  if (!s || s.exp < Date.now() || teamEmails_().indexOf(normEmail_(s.email)) < 0) {
+  if (!s || s.exp < Date.now() || teamEmails_().indexOf(normEmail_(s.email)) < 0 || !officeNames_().hasOwnProperty(normEmail_(s.email))) {
     throw new Error('Your team session has ended. Please sign in again.');
   }
   return s;
-}
-// Team sign-in (called from portalSignIn when the email is on the team)
-function teamSignIn_(email, password, cache, fails) {
-  var u = teamUserRow_(email);
-  if (!u) throw new Error('Your team sign-in has not been set up yet. Ask the admin to press "Share with team" in Settings.');
-  if (!password || hashPw_(password, u.v[2]) !== u.v[1]) {
-    cache.put('pfail_' + email, String(fails + 1), 900);
-    throw new Error('Email or password not recognised.');
-  }
-  cache.remove('pfail_' + email);
-  var props = PropertiesService.getScriptProperties();
-  var all = props.getProperties(), now = Date.now();
-  Object.keys(all).forEach(function (k) {   // drop expired sessions
-    if (k.indexOf('tses_') === 0) { try { if (JSON.parse(all[k]).exp < now) props.deleteProperty(k); } catch (e) { props.deleteProperty(k); } }
-  });
-  var token = randomCode_(48);
-  props.setProperty(teamTokenKey_(token), JSON.stringify({ email: email, exp: now + TEAM_SESSION_DAYS * 864e5 }));
-  teamUsersSheet_().getRange(u.row, 6).setValue(Utilities.formatDate(new Date(), 'Asia/Manila', 'yyyy-MM-dd HH:mm'));
-  return { team: true, token: token, email: email, mustChange: u.v[3] === 'Y' };
-}
-function teamChangePassword(token, newPassword) {
-  var s = teamSession_(token);
-  newPassword = String(newPassword || '');
-  if (newPassword.length < 8) throw new Error('Use at least 8 characters.');
-  var u = teamUserRow_(s.email);
-  if (!u) throw new Error('Sign in again.');
-  var salt = randomCode_(16);
-  teamUsersSheet_().getRange(u.row, 2, 1, 3).setValues([[hashPw_(newPassword, salt), salt, 'N']]);
-  return true;
 }
 function teamSignOut(token) {
   try { PropertiesService.getScriptProperties().deleteProperty(teamTokenKey_(token)); } catch (e) { /* fine */ }
@@ -546,51 +527,14 @@ function teamCall(token, name, args) {
   TEAM_USER_ = s.email;
   try { return fn.apply(null, args || []); } finally { TEAM_USER_ = ''; }
 }
-// Admin: creates the team sign-in of every team member who has none yet (or resets one), and emails it
-function sendTeamSignIns_(onlyEmail) {
-  var sent = [], failed = [];
-  var team = teamEmails_(), owner = '';
-  try { owner = normEmail_(Session.getEffectiveUser().getEmail()); } catch (e) { /* fine */ }
-  var list = onlyEmail ? [normEmail_(onlyEmail)] : team.filter(function (e) { return e !== owner && !teamUserRow_(e); });
-  list.forEach(function (email) {
-    if (team.indexOf(email) < 0) { failed.push(email + ': not on the team list'); return; }
-    var temp = randomCode_(10), salt = randomCode_(16);
-    var now = Utilities.formatDate(new Date(), 'Asia/Manila', 'yyyy-MM-dd HH:mm');
-    var found = teamUserRow_(email);
-    var row = [email, hashPw_(temp, salt), salt, 'Y', found ? found.v[4] : now, found ? found.v[5] : '', currentUserEmail_()];
-    if (found) teamUsersSheet_().getRange(found.row, 1, 1, row.length).setValues([row]);
-    else teamUsersSheet_().appendRow(row);
-    try { CacheService.getScriptCache().remove('pfail_' + email); } catch (e) { /* fine */ }
-    if (sendTeamInvite_(email, temp, !!found)) sent.push(email); else failed.push(email + ': email not sent (temporary password ' + temp + ')');
-  });
-  return { sent: sent, failed: failed };
-}
-function resetTeamSignIn(email) {
-  teamOnly_();
-  return withLock_(function () { var r = sendTeamSignIns_(email); r.settings = getSettings(); return r; });
-}
+// Settings: each listed account and whether it has an office log-in
 function teamUsersStatus_() {
-  var rows = {};
-  readList_(teamUsersSheet_(), TEAM_USER_HEAD.length).forEach(function (x) { rows[normEmail_(x.v[0])] = x.v; });
-  var owner = '';
-  try { owner = normEmail_(Session.getEffectiveUser().getEmail()); } catch (e) { /* fine */ }
-  return teamEmails_().filter(function (e) { return e !== owner; }).map(function (e) {
-    var v = rows[e];
-    return { email: e, status: !v ? 'No sign-in yet' : (v[3] === 'Y' ? 'Sign-in sent ' + (v[4] || '') + ', not used yet' : 'Signed in ' + (v[5] || '')) };
+  var names = officeNames_();
+  return teamEmails_().map(function (e) {
+    return { email: e, status: names.hasOwnProperty(e) ? 'Signs in with the office password' + (names[e] ? ' (' + names[e] + ')' : '') : 'Not in the USERNAME tab: cannot sign in' };
   });
 }
-function sendTeamInvite_(email, temp, isReset) {
-  var who = signatory_();
-  var company = who.company || '2C Trucking';
-  return sendSignInEmail_({
-    to: email, temp: temp, url: appDirectUrl_(false), button: 'Open 2C Calculator',
-    subject: '2C Calculator – your team sign-in',
-    intro: [(isReset ? 'Your password for the ' : 'You now have a sign-in for the ') + company + ' trailer rate calculator (2C Calculator)' + (isReset ? ' has been reset.' : '.')],
-    after: ['Press the button, sign in with the username and password above, and choose your own password the first time. You stay signed in on that device for ' + TEAM_SESSION_DAYS + ' days.',
-            'On a phone, after you sign in, add it to your home screen: in Chrome use the ⋮ menu, then "Add to Home screen"; in Safari use Share, then "Add to Home Screen".']
-  });
-}
-// Sign-in emails (team and brokerages): username and password in a box, and a button to open the app (the link itself
+// Sign-in emails (brokerages): username and password in a box, and a button to open the app (the link itself
 // is not printed; only the plain-text copy for mail apps that cannot show HTML carries it)
 function sendSignInEmail_(o) {
   var who = signatory_();
@@ -630,11 +574,15 @@ function sendSignInEmail_(o) {
   catch (e) { console.error('Sign-in email not sent to ' + o.to + ': ' + e.message); return false; }
 }
 function teamOnly_() {
-  if (brokerMode_() && !BROKER_CALL_) throw new Error('Not available in the brokerage portal.');
+  if (brokerMode_() && !BROKER_CALL_) throw new Error('Not available. Please sign in.');
 }
 // ----- Portal users: email + password, one or more per brokerage -----
 // Tab "Portal Users" in the driver matrix spreadsheet. Passwords are stored as salted SHA-256 hashes.
 // Adding a user (admin) makes a temporary password and emails it; the user sets their own on first sign-in.
+// These accounts are for the 2C Broker app, which reads this tab. They no longer open the calculator itself:
+// BROKER_PORTAL = true brings the brokerage view of the calculator back.
+var BROKER_PORTAL = false;
+var BROKER_APP_URL = 'https://app.2ctechsystems.com/broker/';
 var PORTAL_USERS_TAB = 'Portal Users';
 var PORTAL_USER_HEAD = ['Email', 'Broker ID', 'Password Hash', 'Salt', 'Must Change', 'Created', 'Last Sign-in', 'Added By'];
 var PORTAL_SESSION_SECS = 21600;   // signed-in sessions last 6 hours (CacheService's maximum)
@@ -679,7 +627,7 @@ function addPortalUser(brokerId, email) {
     else sh.appendRow(row);
     try { CacheService.getScriptCache().remove('pfail_' + email); } catch (e) { /* fine */ }
     var mailed = sendPortalInvite_(email, temp, broker.v[1], !!found);
-    return { email: email, tempPassword: temp, mailed: mailed, link: appDirectUrl_(true), users: portalUsersOf_(brokerId) };
+    return { email: email, tempPassword: temp, mailed: mailed, link: BROKER_APP_URL, users: portalUsersOf_(brokerId) };
   });
 }
 function removePortalUser(email) {
@@ -699,30 +647,48 @@ function sendPortalInvite_(email, temp, brokerName, isReset) {
   var who = signatory_();
   var company = who.company || '2C Trucking';
   return sendSignInEmail_({
-    to: email, temp: temp, url: appDirectUrl_(true), button: 'Open the brokerage portal',
-    subject: company + ' brokerage portal – your sign-in details',
-    intro: [(isReset ? 'Your password for the ' : 'You have been given access to the ') + company + ' brokerage portal for ' + brokerName + (isReset ? ' has been reset.' : '.'),
-            'Use it to price trailer trips for your clients and download the client proposal.'],
+    to: email, temp: temp, url: BROKER_APP_URL, button: 'Open 2C Broker',
+    subject: company + ' – your 2C Broker sign-in details',
+    intro: [(isReset ? 'Your password for the ' : 'You have been given access to the ') + company + ' 2C Broker app for ' + brokerName + (isReset ? ' has been reset.' : '.'),
+            'Use it to follow the containers of your clients.'],
     after: ['Press the button, sign in with the username and password above, and choose your own password the first time.',
-            'On a phone, after you sign in, add the portal to your home screen: in Chrome use the ⋮ menu, then "Add to Home screen"; in Safari use Share, then "Add to Home Screen".']
+            'On a phone, after you sign in, add the app to your home screen: in Chrome use the ⋮ menu, then "Add to Home screen"; in Safari use Share, then "Add to Home Screen".']
   });
 }
-// Portal: email + password → a session token the page sends with every later call
+// The log-in: an office username and password → a session token the page sends with every later call
 function portalSignIn(email, password) {
   email = normEmail_(email);
-  password = String(password || '');
+  password = String(password == null ? '' : password);
+  if (!email || !password) throw new Error('Enter your username and password.');
   var cache = CacheService.getScriptCache();
   var fails = Number(cache.get('pfail_' + email) || 0);
-  if (fails >= 6) throw new Error('Too many failed sign-ins. Try again in 15 minutes or ask 2C Trucking to reset your password.');
-  if (teamEmails_().indexOf(email) >= 0) return teamSignIn_(email, password, cache, fails);
-  var u = portalUserRow_(email);
-  if (!u || !password || hashPw_(password, u.v[3]) !== u.v[2]) {
+  if (fails >= 6) throw new Error('Too many wrong tries. Wait 15 minutes.');
+  var office = officeUsers_().filter(function (u) { return u.user === email && u.pass && u.pass === password; })[0];
+  if (!office) {
+    var broker = BROKER_PORTAL ? brokerSignIn_(email, password) : null;
+    if (broker) { cache.remove('pfail_' + email); return broker; }
     cache.put('pfail_' + email, String(fails + 1), 900);
-    throw new Error('Email or password not recognised.');
+    throw new Error('Wrong username or password.');
   }
   cache.remove('pfail_' + email);
+  if (teamEmails_().indexOf(email) < 0) throw new Error('Your account cannot open the 2C Calculator. Ask the Admin.');
+  cache.remove('office_names');   // an account added a moment ago can work at once
+  var props = PropertiesService.getScriptProperties();
+  var all = props.getProperties(), now = Date.now();
+  Object.keys(all).forEach(function (k) {   // drop expired sessions, and every session of the old calculator passwords (tses_)
+    if (k.indexOf('tses_') === 0) { props.deleteProperty(k); return; }
+    if (k.indexOf('oses_') === 0) { try { if (JSON.parse(all[k]).exp < now) props.deleteProperty(k); } catch (e) { props.deleteProperty(k); } }
+  });
+  var token = randomCode_(48);
+  props.setProperty(teamTokenKey_(token), JSON.stringify({ email: email, exp: now + TEAM_SESSION_DAYS * 864e5 }));
+  return { team: true, token: token, email: email };
+}
+// A brokerage account (only while BROKER_PORTAL is true), or null
+function brokerSignIn_(email, password) {
+  var u = portalUserRow_(email);
+  if (!u || hashPw_(password, u.v[3]) !== u.v[2]) return null;
   var token = randomCode_(40);
-  cache.put('ptok_' + token, JSON.stringify({ email: email, brokerId: u.v[1] }), PORTAL_SESSION_SECS);
+  CacheService.getScriptCache().put('ptok_' + token, JSON.stringify({ email: email, brokerId: u.v[1] }), PORTAL_SESSION_SECS);
   portalUsersSheet_().getRange(u.row, 7).setValue(Utilities.formatDate(new Date(), 'Asia/Manila', 'yyyy-MM-dd HH:mm'));
   var d = brokerData_(findRow_(brokersSheet_(), BROKER_HEAD.length, u.v[1]));
   d.token = token;
@@ -742,7 +708,7 @@ function portalChangePassword(token, newPassword) {
   return true;
 }
 function portalSession_(token) {
-  var raw = token ? CacheService.getScriptCache().get('ptok_' + String(token)) : null;
+  var raw = token && BROKER_PORTAL ? CacheService.getScriptCache().get('ptok_' + String(token)) : null;
   if (!raw) throw new Error('Your session has ended. Please sign in again.');
   return JSON.parse(raw);
 }
@@ -1611,12 +1577,14 @@ function getTollSheet_() {
 // Called by the app when it opens: all Class 3 toll rates, plus the data for route suggestions.
 // Sent as JSON text, which google.script.run passes through reliably whatever the content.
 function getTollRates() {
+  teamOnly_();
   return JSON.stringify(readTollRates_());
 }
 
 // RUN THIS from the Apps Script editor to check the toll database (select testTolls, then Run).
 // It creates the "Toll Rates (Class 3)" tab if needed and logs what it found.
 function testTolls() {
+  teamOnly_();
   var d = readTollRates_();
   var count = 0;
   d.expressways.forEach(function (x) { count += Object.keys(x.rates).length; });
@@ -1672,6 +1640,7 @@ function readTollRates_() {
 
 // Called by the app when the destination changes: where it is, for the toll suggestions.
 function locateDestination(dest) {
+  teamOnly_();
   dest = String(dest || '').trim();
   if (!dest) return null;
   var res;
@@ -1768,9 +1737,7 @@ function shareWithTeam(teamText) {
   saveSettings(updates);
   SETTINGS_MEMO_ = null;
   try { CacheService.getScriptCache().remove('settings_v2'); } catch (e) { /* fine */ }
-  if (!emails.length) return { shared: [], failed: [], signIns: { sent: [], failed: [] }, settings: getSettings() };
-  var signIns = { sent: [], failed: [] };
-  try { signIns = withLock_(function () { return sendTeamSignIns_(''); }); } catch (e) { signIns.failed.push('Team sign-ins: ' + e.message); }
+  if (!emails.length) return { shared: [], failed: [], settings: getSettings() };
 
   var targets = [
     ['Proposals spreadsheet', function () { return SpreadsheetApp.openById(SHEET_ID); }],
@@ -1793,7 +1760,7 @@ function shareWithTeam(teamText) {
       });
     }
   });
-  return { shared: emails, failed: failed, signIns: signIns, settings: getSettings() };
+  return { shared: emails, failed: failed, settings: getSettings() };
 }
 
 function getListSheet_(name, head) {
@@ -2162,6 +2129,7 @@ function getPlacesData_() {
 // Only what the Destination Index serves: provinces in display order under their Operational Group, and the
 // municipalities that are not "Not Served". cities: [code, name, province key, 'R' when For Review].
 function getPlaces() {
+  teamOnly_();
   var cache = CacheService.getScriptCache();
   var hit = cache.get('places_v2');
   if (hit) return hit;
@@ -2192,6 +2160,7 @@ function getPlaces() {
 
 // Called by the app: barangays of one city/municipality.
 function getBarangays(cityCode) {
+  teamOnly_();
   var cache = CacheService.getScriptCache();
   var key = 'brgy_' + cityCode;
   var hit = cache.get(key);
@@ -2211,6 +2180,7 @@ function servedBarangays_(cityCode, list) {
 
 // RUN THIS from the Apps Script editor to check the address list (select testPlaces, then Run).
 function testPlaces() {
+  teamOnly_();
   var d = getPlacesData_();
   var count = 0;
   for (var k in d.b) count += d.b[k].split('|').length;
@@ -2522,6 +2492,7 @@ function destRule_(cityCode, barangay) {
 
 // Called by the app: the routing database for the route options (JSON text)
 function getRouteDb() {
+  teamOnly_();
   var db = routeDb_();
   return JSON.stringify({ provinces: db.provinces, prov: db.prov, city: db.city, brgy: db.brgy, routes: db.routes,
                           urls: { dest: db.urls.dest, routes: db.routeUrls } });
@@ -2727,6 +2698,7 @@ function routeTestPlaces_(db) {
   return out;
 }
 function checkRouteDetours() {
+  teamOnly_();
   var started = Date.now(), BUDGET = 4.5 * 60 * 1000;
   var props = PropertiesService.getScriptProperties();
   var db = routeDb_();
@@ -2778,6 +2750,7 @@ function checkRouteDetours() {
 // RUN THIS after checkRouteDetours: every "Loop or dead end" row with Apply = Yes replaces that stop in its route sheet
 // with the suggested location (only if the stop still reads the same).
 function applyRouteCheck() {
+  teamOnly_();
   var ss = dmSs_(), sh = ss.getSheetByName(ROUTE_CHECK_TAB);
   if (!sh || sh.getLastRow() < 2) { Logger.log('Run checkRouteDetours first.'); return; }
   var rows = sh.getRange(2, 1, sh.getLastRow() - 1, ROUTE_CHECK_HEAD.length).getValues();
@@ -2808,6 +2781,7 @@ function applyRouteCheck() {
 // typed as a name. Stops it can only place at a town, district or barangay (not at the exit or road itself) are listed:
 // replace those with the exit's location as "lat, lng" in the route sheet.
 function checkRouteStops() {
+  teamOnly_();
   var db = routeDb_(), seen = {}, vague = [], ok = 0;
   Object.keys(db.routes).forEach(function (id) {
     var r = db.routes[id];
@@ -2835,6 +2809,7 @@ function checkRouteStops() {
 
 // RUN THIS from the Apps Script editor to create and check the routing sheets (select testRouteDb, then Run).
 function testRouteDb() {
+  teamOnly_();
   var db = routeDb_();
   var ids = Object.keys(db.routes), missing = [];
   var check = function (where, id) { if (id && !db.routes[id] && missing.indexOf(where + ' → ' + id) < 0) missing.push(where + ' → ' + id); };
@@ -2907,6 +2882,7 @@ function getFuelPriceFor_(proposalDate) {
 
 // Called by the app: current price plus recent history.
 function getFuelPrice() {
+  teamOnly_();
   var entries = readFuelEntries_();
   var current = entries.length ? pickFuelEntry_(entries, dateKey_(new Date())) : null;
   return {
@@ -3848,6 +3824,7 @@ function enclosureText_(record) {
 // It grants the Drive and email permissions the app needs and creates both Drive folders.
 // (The web app runs as the person using it, so each person is also asked to allow access the first time they open it.)
 function authorizeDrive() {
+  teamOnly_();
   var folder = getProposalFolder_();
   var agreements = getAgreementFolder_();
   Logger.log('Drive access OK. Saved PDFs go to: ' + folder.getName() + '  ' + folder.getUrl());
@@ -4692,6 +4669,7 @@ function erpCreateSql_(table) {
 // RUN THIS ONCE from the Apps Script editor (select authorizeErp, then Run) after adding the two scopes to
 // appsscript.json, and allow access. It grants the permissions to call the ERP API and to run the timer.
 function authorizeErp() {
+  teamOnly_();
   Logger.log('Timers OK (' + ScriptApp.getProjectTriggers().length + ' installed).');
   var c = erpConfig_();
   if (!c.ready) { Logger.log('Permissions OK. Now fill in Settings → ERP API in the app and press Test connection.'); return; }
